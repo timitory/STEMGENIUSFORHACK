@@ -372,7 +372,7 @@ export function PastQuestionsManagement({ onLogActivity }: PastQuestionsManageme
         const startYear = yearMatch ? parseInt(yearMatch[0], 10) : new Date().getFullYear();
 
         // Insert into public.past_question_collections
-        const { error: publishError } = await supabase
+        const { data: publishedCollection, error: publishError } = await (supabase as any)
           .from("past_question_collections")
           .insert({
             institution_id: instId,
@@ -388,17 +388,94 @@ export function PastQuestionsManagement({ onLogActivity }: PastQuestionsManageme
             document_url: selectedSubmission.document_url,
             answers_document_url: selectedSubmission.answers_document_url,
             marking_scheme_document_url: selectedSubmission.marking_scheme_document_url,
+            cover_image_url: selectedSubmission.cover_image_url || null,
+            cover_image_path: selectedSubmission.cover_image_path || null,
+            source_quiz_id: selectedSubmission.source_quiz_id || null,
+            library_category: selectedSubmission.library_category || "university",
             has_answers: selectedSubmission.has_answers,
             has_marking_scheme: selectedSubmission.has_marking_scheme,
             attribution_info: `Contributed by verified student / compiler: ${selectedSubmission.compiler_name}`,
             is_verified: true,
             is_published: true,
             created_by: selectedSubmission.submitted_by,
-          });
+          })
+          .select("id")
+          .single();
 
         if (publishError) {
           console.error("Error auto-publishing collection:", publishError);
           throw new Error("Failed to auto-publish collection: " + publishError.message);
+        }
+
+        // If this submission originated from a Challenge Arena quiz, convert its questions
+        // into past_questions + past_question_options linked to the new collection
+        if (selectedSubmission.source_quiz_id && publishedCollection?.id) {
+          const { data: existingPq } = await supabase
+            .from("past_questions")
+            .select("id")
+            .eq("collection_id", publishedCollection.id)
+            .limit(1);
+
+          if (!existingPq || existingPq.length === 0) {
+            const targetExamCode =
+              selectedSubmission.library_category === "national" ? "JAMB" : "UNIVERSITY";
+            const { data: examTypeRow } = await supabase
+              .from("exam_types")
+              .select("id")
+              .eq("code", targetExamCode)
+              .maybeSingle();
+            const fallbackExamType = examTypeRow || (await supabase.from("exam_types").select("id").limit(1).maybeSingle()).data;
+
+            const { data: quizQuestions } = await supabase
+              .from("quiz_questions")
+              .select("*")
+              .eq("quiz_id", selectedSubmission.source_quiz_id)
+              .order("order_index", { ascending: true });
+
+            if (quizQuestions && quizQuestions.length > 0 && fallbackExamType?.id) {
+              const letters = ["A", "B", "C", "D", "E"];
+              for (let idx = 0; idx < quizQuestions.length; idx++) {
+                const qq = quizQuestions[idx];
+                const { data: insertedQ, error: qErr } = await (supabase as any)
+                  .from("past_questions")
+                  .insert({
+                    exam_type_id: fallbackExamType.id,
+                    institution_id: instId,
+                    programme_id: progId,
+                    collection_id: publishedCollection.id,
+                    course_code: selectedSubmission.course_code,
+                    academic_level: selectedSubmission.academic_level,
+                    subject: selectedSubmission.course_title,
+                    year: startYear,
+                    paper_type: selectedSubmission.exam_period || "Paper 1",
+                    question_number: idx + 1,
+                    question_format: "mcq",
+                    question_text: qq.question,
+                    explanation: qq.explanation || null,
+                    points: qq.points || 1,
+                    source_attribution: selectedSubmission.compiler_name,
+                    is_verified: true,
+                    is_published: true,
+                    created_by: selectedSubmission.submitted_by,
+                  })
+                  .select("id")
+                  .single();
+
+                if (!qErr && insertedQ?.id && Array.isArray(qq.options)) {
+                  const optionRows = (qq.options as string[]).slice(0, 5).map((optText, optIdx) => ({
+                    question_id: insertedQ.id,
+                    option_letter: letters[optIdx] || "A",
+                    option_text: String(optText),
+                    is_correct: optIdx === qq.correct_answer,
+                    order_index: optIdx,
+                  }));
+                  if (optionRows.length > 0) {
+                    await supabase.from("past_question_options").insert(optionRows);
+                  }
+                }
+              }
+            }
+          }
         }
 
         newStatus = "published";

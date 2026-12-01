@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { 
@@ -164,7 +165,41 @@ export default function STEMChallengeArena() {
   const [quizIsTimed, setQuizIsTimed] = useState(true);
   const [quizTotalTimeAmount, setQuizTotalTimeAmount] = useState('5');
   const [quizTotalTimeUnit, setQuizTotalTimeUnit] = useState<'seconds' | 'minutes' | 'hours'>('minutes');
-  
+
+  // Library publishing state (for Challenge Arena → Library publishing)
+  const [publishToLibrary, setPublishToLibrary] = useState(false);
+  const [libraryCategory, setLibraryCategory] = useState<'national' | 'university' | 'general'>('university');
+  const [libraryInstitution, setLibraryInstitution] = useState('');
+  const [libraryFaculty, setLibraryFaculty] = useState('');
+  const [libraryProgramme, setLibraryProgramme] = useState('');
+  const [libraryAcademicLevel, setLibraryAcademicLevel] = useState('');
+  const [libraryExamPeriod, setLibraryExamPeriod] = useState('');
+  const [libraryAcademicSession, setLibraryAcademicSession] = useState('');
+  const [libraryCourseCode, setLibraryCourseCode] = useState('');
+  const [libraryCourseTitle, setLibraryCourseTitle] = useState('');
+  const [libraryCompilerName, setLibraryCompilerName] = useState('');
+  const [libraryDescription, setLibraryDescription] = useState('');
+  const [libraryCoverImage, setLibraryCoverImage] = useState<File | null>(null);
+  const [libraryCoverImagePreview, setLibraryCoverImagePreview] = useState<string | null>(null);
+  const [isPublishingToLibrary, setIsPublishingToLibrary] = useState(false);
+
+  // AI Quiz → Library publishing state (results screen)
+  const [aiPublishToLibrary, setAiPublishToLibrary] = useState(false);
+  const [aiLibraryCategory, setAiLibraryCategory] = useState<'national' | 'university' | 'general'>('university');
+  const [aiLibraryInstitution, setAiLibraryInstitution] = useState('');
+  const [aiLibraryFaculty, setAiLibraryFaculty] = useState('');
+  const [aiLibraryProgramme, setAiLibraryProgramme] = useState('');
+  const [aiLibraryAcademicLevel, setAiLibraryAcademicLevel] = useState('');
+  const [aiLibraryExamPeriod, setAiLibraryExamPeriod] = useState('');
+  const [aiLibraryAcademicSession, setAiLibraryAcademicSession] = useState('');
+  const [aiLibraryCourseCode, setAiLibraryCourseCode] = useState('');
+  const [aiLibraryCourseTitle, setAiLibraryCourseTitle] = useState('');
+  const [aiLibraryCompilerName, setAiLibraryCompilerName] = useState('');
+  const [aiLibraryDescription, setAiLibraryDescription] = useState('');
+  const [aiLibraryCoverImage, setAiLibraryCoverImage] = useState<File | null>(null);
+  const [aiLibraryCoverImagePreview, setAiLibraryCoverImagePreview] = useState<string | null>(null);
+  const [isAiPublishingToLibrary, setIsAiPublishingToLibrary] = useState(false);
+
   // Join quiz state
   const [quizCode, setQuizCode] = useState(joinCode || "");
   const [joinedQuiz, setJoinedQuiz] = useState<Quiz | null>(null);
@@ -899,6 +934,25 @@ export default function STEMChallengeArena() {
       return;
     }
 
+    if (publishToLibrary) {
+      if (!libraryInstitution.trim()) {
+        toast.error("Library Publishing: Please enter the Institution or Examination Body.");
+        return;
+      }
+      if (!libraryCourseTitle.trim() && !selectedSubject) {
+        toast.error("Library Publishing: Please enter the Course Title / Subject.");
+        return;
+      }
+      if (!libraryAcademicSession.trim()) {
+        toast.error("Library Publishing: Please enter the Academic Session or Year.");
+        return;
+      }
+      if (!libraryCompilerName.trim()) {
+        toast.error("Library Publishing: Please enter the Compiler / Author Name.");
+        return;
+      }
+    }
+
     setIsLoading(true);
     try {
       const quizCodeGenerated = Math.random().toString(36).substring(2, 8).toUpperCase();
@@ -942,6 +996,98 @@ export default function STEMChallengeArena() {
         .insert(questionsToInsert);
 
       if (questionsError) throw questionsError;
+
+      // Optional: Publish to Past Question Library
+      if (publishToLibrary) {
+        setIsPublishingToLibrary(true);
+        try {
+          let coverImageUrl: string | null = null;
+          let coverImagePath: string | null = null;
+
+          // Upload cover image if provided (folder must start with user.id to satisfy book-covers RLS)
+          if (libraryCoverImage) {
+            const uuid = crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2);
+            const ext = libraryCoverImage.name.split('.').pop()?.toLowerCase() || 'jpg';
+            const path = `${user.id}/library-covers/${uuid}.${ext}`;
+            const { data: uploadData, error: uploadError } = await supabase.storage
+              .from('book-covers')
+              .upload(path, libraryCoverImage, { upsert: false, contentType: libraryCoverImage.type });
+            if (!uploadError && uploadData) {
+              coverImagePath = path;
+              const { data: urlData } = supabase.storage.from('book-covers').getPublicUrl(path);
+              coverImageUrl = urlData?.publicUrl || null;
+            } else if (uploadError) {
+              console.warn('Cover image upload failed:', uploadError);
+              toast.warning('Cover image could not be uploaded; continuing without cover.');
+            }
+          }
+
+          // Insert into user_submitted_collections
+          const { data: submission, error: submissionError } = await (supabase as any)
+            .from('user_submitted_collections')
+            .insert({
+              submitted_by: user.id,
+              institution_name: libraryInstitution.trim() || (libraryCategory === 'national' ? 'National Examination' : 'General / Challenge Arena'),
+              faculty: libraryCategory === 'national' ? 'National Examination' : (libraryFaculty.trim() || null),
+              programme: libraryProgramme.trim() || null,
+              academic_level: libraryAcademicLevel || null,
+              exam_period: libraryExamPeriod.trim() || null,
+              academic_session: libraryAcademicSession.trim() || new Date().getFullYear().toString(),
+              course_code: libraryCourseCode.trim() || null,
+              course_title: libraryCourseTitle.trim() || selectedSubject || quizTitle,
+              question_formats: ['MCQ'],
+              title: quizTitle,
+              compiler_name: libraryCompilerName.trim() || user.user_metadata?.full_name || user.email || 'Unknown',
+              description: libraryDescription.trim() || quizDescription || null,
+              has_answers: true,
+              has_marking_scheme: false,
+              document_url: null,
+              cover_image_url: coverImageUrl,
+              cover_image_path: coverImagePath,
+              status: 'pending',
+              source_quiz_id: quiz.id,
+              library_category: libraryCategory,
+            })
+            .select()
+            .single();
+
+          if (submissionError) {
+            console.warn('Library submission warning:', submissionError);
+            toast.warning('Quiz created! Library submission could not be queued — you can re-submit later.');
+          } else {
+            // Update quiz record with library submission reference
+            await supabase
+              .from('quizzes')
+              .update({
+                publish_to_library: true,
+                library_submission_id: submission.id,
+                library_category: libraryCategory,
+                library_institution: libraryInstitution || null,
+                library_faculty: libraryFaculty || null,
+                library_programme: libraryProgramme || null,
+                library_academic_level: libraryAcademicLevel || null,
+                library_exam_period: libraryExamPeriod || null,
+                library_academic_session: libraryAcademicSession || null,
+                library_course_code: libraryCourseCode || null,
+                library_course_title: libraryCourseTitle || null,
+                library_compiler_name: libraryCompilerName || null,
+                library_description: libraryDescription || null,
+                library_cover_image_url: coverImageUrl || null,
+              } as any)
+              .eq('id', quiz.id);
+
+            toast.success(`Quiz created! Code: ${quizCodeGenerated}. Submitted to library for review 📚`);
+            setGameState("menu");
+            resetCreateForm();
+            return;
+          }
+        } catch (libError: any) {
+          console.warn('Library publishing error (non-fatal):', libError);
+          toast.warning('Quiz created! Library publishing encountered an error — please try again later.');
+        } finally {
+          setIsPublishingToLibrary(false);
+        }
+      }
 
       toast.success(`Quiz created! Code: ${quizCodeGenerated}`);
       setGameState("menu");
@@ -1012,6 +1158,157 @@ export default function STEMChallengeArena() {
       toast.error(error.message || "Failed to save quiz");
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const saveAIQuizToLibrary = async () => {
+    if (!user) {
+      toast.error("Please sign in to publish quizzes to the library");
+      return;
+    }
+    if (!aiLibraryInstitution.trim()) {
+      toast.error("Library Publishing: Please enter the Institution or Examination Body.");
+      return;
+    }
+    if (!aiLibraryAcademicSession.trim()) {
+      toast.error("Library Publishing: Please enter the Academic Session or Year.");
+      return;
+    }
+    if (!aiLibraryCompilerName.trim()) {
+      toast.error("Library Publishing: Please enter the Compiler / Author Name.");
+      return;
+    }
+
+    setIsAiPublishingToLibrary(true);
+    try {
+      // First, save the AI quiz as a shareable quiz record (get a quiz ID)
+      const quizCodeGenerated = Math.random().toString(36).substring(2, 8).toUpperCase();
+      const totalTimeInSeconds = timerMode === 'timed' ? parseInt(aiQuizTotalTimeMinutes, 10) * 60 : null;
+
+      let targetQuizId = currentQuizId;
+      if (!targetQuizId) {
+        const { data: quiz, error: quizError } = await supabase
+          .from("quizzes")
+          .insert({
+            creator_id: user.id,
+            title: aiLibraryCourseTitle.trim() || `${selectedSubject} Quiz - ${selectedDifficulty}`,
+            description: aiLibraryDescription.trim() || `STEMGEN AI-generated ${selectedDifficulty} quiz`,
+            subject: selectedSubject || "Mixed",
+            topic: selectedTopic || null,
+            difficulty: selectedDifficulty,
+            quiz_code: quizCodeGenerated,
+            total_questions: questions.length,
+            cash_prize: 0,
+            gift_description: null,
+            is_ai_generated: true,
+            is_timed: timerMode === 'timed',
+            time_per_question: null,
+            total_time: totalTimeInSeconds
+          })
+          .select()
+          .single();
+
+        if (quizError) throw quizError;
+        targetQuizId = quiz.id;
+
+        const questionsToInsert = questions.map((q, idx) => ({
+          quiz_id: quiz.id,
+          question: q.question,
+          options: q.options,
+          correct_answer: q.correctAnswer,
+          explanation: q.explanation || null,
+          points: q.points,
+          order_index: idx
+        }));
+        await supabase.from("quiz_questions").insert(questionsToInsert);
+        setCurrentQuizId(quiz.id);
+        setGeneratedQuizCode(quizCodeGenerated);
+      }
+
+      // Upload cover image if provided
+      let coverImageUrl: string | null = null;
+      let coverImagePath: string | null = null;
+      if (aiLibraryCoverImage) {
+        const uuid = crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2);
+        const ext = aiLibraryCoverImage.name.split('.').pop()?.toLowerCase() || 'jpg';
+        const path = `${user.id}/library-covers/${uuid}.${ext}`;
+        const { data: uploadData, error: uploadError } = await supabase.storage
+          .from('book-covers')
+          .upload(path, aiLibraryCoverImage, { upsert: false, contentType: aiLibraryCoverImage.type });
+        if (!uploadError && uploadData) {
+          coverImagePath = path;
+          const { data: urlData } = supabase.storage.from('book-covers').getPublicUrl(path);
+          coverImageUrl = urlData?.publicUrl || null;
+        } else if (uploadError) {
+          console.warn('AI Library cover upload failed:', uploadError);
+          toast.warning('Cover image could not be uploaded; continuing without cover.');
+        }
+      }
+
+      // Insert into user_submitted_collections
+      const { data: submission, error: submissionError } = await (supabase as any)
+        .from('user_submitted_collections')
+        .insert({
+          submitted_by: user.id,
+          institution_name: aiLibraryInstitution.trim() || (aiLibraryCategory === 'national' ? 'National Examination' : 'General / Challenge Arena'),
+          faculty: aiLibraryCategory === 'national' ? 'National Examination' : (aiLibraryFaculty.trim() || null),
+          programme: aiLibraryProgramme.trim() || null,
+          academic_level: aiLibraryAcademicLevel || null,
+          exam_period: aiLibraryExamPeriod.trim() || null,
+          academic_session: aiLibraryAcademicSession.trim() || new Date().getFullYear().toString(),
+          course_code: aiLibraryCourseCode.trim() || null,
+          course_title: aiLibraryCourseTitle.trim() || selectedSubject || 'AI Generated Quiz',
+          question_formats: ['MCQ'],
+          title: aiLibraryCourseTitle.trim() || `${selectedSubject} Quiz - ${selectedDifficulty}`,
+          compiler_name: aiLibraryCompilerName.trim() || user.user_metadata?.full_name || user.email || 'Unknown',
+          description: aiLibraryDescription.trim() || null,
+          has_answers: true,
+          has_marking_scheme: false,
+          document_url: null,
+          cover_image_url: coverImageUrl,
+          cover_image_path: coverImagePath,
+          status: 'pending',
+          source_quiz_id: targetQuizId,
+          library_category: aiLibraryCategory,
+        })
+        .select()
+        .single();
+
+      if (submissionError) {
+        console.warn('AI Library submission warning:', submissionError);
+        toast.warning('Library submission could not be queued — please try again later.');
+      } else {
+        // Update quiz with library reference
+        await supabase.from('quizzes').update({
+          publish_to_library: true,
+          library_submission_id: submission.id,
+          library_category: aiLibraryCategory,
+          library_institution: aiLibraryInstitution || null,
+        } as any).eq('id', targetQuizId);
+
+        toast.success('Quiz submitted to the Past Question Library for review! 📚');
+        setAiPublishToLibrary(false);
+        // Reset AI library form
+        setAiLibraryCategory('university');
+        setAiLibraryInstitution('');
+        setAiLibraryFaculty('');
+        setAiLibraryProgramme('');
+        setAiLibraryAcademicLevel('');
+        setAiLibraryExamPeriod('');
+        setAiLibraryAcademicSession('');
+        setAiLibraryCourseCode('');
+        setAiLibraryCourseTitle('');
+        setAiLibraryCompilerName('');
+        setAiLibraryDescription('');
+        setAiLibraryCoverImage(null);
+        if (aiLibraryCoverImagePreview) URL.revokeObjectURL(aiLibraryCoverImagePreview);
+        setAiLibraryCoverImagePreview(null);
+      }
+    } catch (error: any) {
+      console.error('AI Library publishing error:', error);
+      toast.error(error.message || 'Failed to submit to library');
+    } finally {
+      setIsAiPublishingToLibrary(false);
     }
   };
 
@@ -1246,6 +1543,23 @@ export default function STEMChallengeArena() {
       correctAnswer: 0,
       points: 10
     });
+    setPublishToLibrary(false);
+    setLibraryCategory('university');
+    setLibraryInstitution('');
+    setLibraryFaculty('');
+    setLibraryProgramme('');
+    setLibraryAcademicLevel('');
+    setLibraryExamPeriod('');
+    setLibraryAcademicSession('');
+    setLibraryCourseCode('');
+    setLibraryCourseTitle('');
+    setLibraryCompilerName('');
+    setLibraryDescription('');
+    setLibraryCoverImage(null);
+    if (libraryCoverImagePreview) {
+      URL.revokeObjectURL(libraryCoverImagePreview);
+    }
+    setLibraryCoverImagePreview(null);
   };
 
   const getPerformanceRank = () => {
@@ -2187,9 +2501,202 @@ export default function STEMChallengeArena() {
                   </TabsContent>
                 </Tabs>
 
+                {/* Optional: Publish to Past Question Library */}
+                <Card className="p-5 mt-6 glass-card border-border/60 space-y-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-2.5">
+                      <BookOpen className="w-4 h-4 text-primary shrink-0" />
+                      <div>
+                        <h3 className="font-semibold text-sm text-foreground">
+                          Add this quiz to the Past Question Library (Optional)
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          Catalog this quiz in the STEM Genius Past Question Library so students can discover and practice it.
+                        </p>
+                      </div>
+                    </div>
+                    <Switch checked={publishToLibrary} onCheckedChange={setPublishToLibrary} />
+                  </div>
+
+                  {publishToLibrary && (
+                    <div className="space-y-4 pt-3 border-t border-border/40">
+                      <div>
+                        <Label className="text-xs font-semibold text-muted-foreground">Library Category *</Label>
+                        <Select value={libraryCategory} onValueChange={(v: 'national' | 'university' | 'general') => setLibraryCategory(v)}>
+                          <SelectTrigger className="mt-1 bg-secondary/40 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="university">University & Tertiary Exams</SelectItem>
+                            <SelectItem value="national">National Exams (WAEC / JAMB / NECO / Post-UTME)</SelectItem>
+                            <SelectItem value="general">General Academic / Secondary / Other</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <Label className="text-xs font-semibold text-muted-foreground">
+                            {libraryCategory === 'national' ? 'Examination Body *' : 'Institution / University *'}
+                          </Label>
+                          <Input
+                            className="mt-1 bg-secondary/40 text-xs"
+                            placeholder={libraryCategory === 'national' ? 'e.g. WAEC (WASSCE), JAMB (UTME)' : 'e.g. University of Lagos (UNILAG)'}
+                            value={libraryInstitution}
+                            onChange={(e) => setLibraryInstitution(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold text-muted-foreground">Faculty</Label>
+                          <Input
+                            className="mt-1 bg-secondary/40 text-xs"
+                            placeholder="e.g. Faculty of Science"
+                            value={libraryFaculty}
+                            onChange={(e) => setLibraryFaculty(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold text-muted-foreground">Department / Programme</Label>
+                          <Input
+                            className="mt-1 bg-secondary/40 text-xs"
+                            placeholder="e.g. Medicine and Surgery, Computer Science"
+                            value={libraryProgramme}
+                            onChange={(e) => setLibraryProgramme(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold text-muted-foreground">Academic Level</Label>
+                          <Select value={libraryAcademicLevel} onValueChange={setLibraryAcademicLevel}>
+                            <SelectTrigger className="mt-1 bg-secondary/40 text-xs">
+                              <SelectValue placeholder="Select level" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {["100L", "200L", "300L", "400L", "500L", "600L", "Secondary / Pre-Degree", "Postgraduate", "Other"].map((l) => (
+                                <SelectItem key={l} value={l}>{l}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold text-muted-foreground">Course Code</Label>
+                          <Input
+                            className="mt-1 bg-secondary/40 text-xs"
+                            placeholder="e.g. BCH 201 or Paper 1"
+                            value={libraryCourseCode}
+                            onChange={(e) => setLibraryCourseCode(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold text-muted-foreground">Course Title / Subject *</Label>
+                          <Input
+                            className="mt-1 bg-secondary/40 text-xs"
+                            placeholder={selectedSubject || "e.g. Biochemistry, Physics"}
+                            value={libraryCourseTitle}
+                            onChange={(e) => setLibraryCourseTitle(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold text-muted-foreground">Academic Session / Year *</Label>
+                          <Input
+                            className="mt-1 bg-secondary/40 text-xs"
+                            placeholder="e.g. 2024/2025 or 2024"
+                            value={libraryAcademicSession}
+                            onChange={(e) => setLibraryAcademicSession(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold text-muted-foreground">Examination Period / Type</Label>
+                          <Input
+                            className="mt-1 bg-secondary/40 text-xs"
+                            placeholder="e.g. First Semester, Block 1, Objective"
+                            value={libraryExamPeriod}
+                            onChange={(e) => setLibraryExamPeriod(e.target.value)}
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <Label className="text-xs font-semibold text-muted-foreground">Compiler / Publisher Name *</Label>
+                          <Input
+                            className="mt-1 bg-secondary/40 text-xs"
+                            placeholder="Your name or academic organization"
+                            value={libraryCompilerName}
+                            onChange={(e) => setLibraryCompilerName(e.target.value)}
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <Label className="text-xs font-semibold text-muted-foreground">Library Description (Optional)</Label>
+                          <Textarea
+                            className="mt-1 bg-secondary/40 text-xs"
+                            placeholder="Describe the scope, topics covered, and exam context..."
+                            value={libraryDescription}
+                            onChange={(e) => setLibraryDescription(e.target.value)}
+                            rows={2}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Book Cover Image (Optional) */}
+                      <div>
+                        <Label className="text-xs font-semibold text-muted-foreground">Book Cover Image (Optional)</Label>
+                        <div className="mt-1.5 flex items-start gap-3">
+                          {libraryCoverImagePreview && (
+                            <div className="relative shrink-0">
+                              <img
+                                src={libraryCoverImagePreview}
+                                alt="Cover preview"
+                                className="w-16 h-24 object-cover rounded-lg border border-border/60"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (libraryCoverImagePreview) URL.revokeObjectURL(libraryCoverImagePreview);
+                                  setLibraryCoverImage(null);
+                                  setLibraryCoverImagePreview(null);
+                                }}
+                                className="absolute -top-1.5 -right-1.5 bg-destructive text-destructive-foreground rounded-full w-5 h-5 flex items-center justify-center text-xs font-bold shadow"
+                                title="Remove cover image"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          )}
+                          <label className="flex-1 cursor-pointer border-2 border-dashed border-border/60 rounded-lg p-3 text-center hover:border-primary/50 transition-colors">
+                            <Upload className="w-4 h-4 mx-auto mb-1 text-muted-foreground" />
+                            <span className="text-xs text-muted-foreground block">
+                              {libraryCoverImage ? `Replace: ${libraryCoverImage.name}` : 'Click to upload cover image (JPG, PNG, WebP · max 5 MB)'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (!f) return;
+                                if (!['image/jpeg', 'image/png', 'image/webp'].includes(f.type)) {
+                                  toast.error('Please upload a JPG, PNG, or WebP image');
+                                  return;
+                                }
+                                if (f.size > 5 * 1024 * 1024) {
+                                  toast.error('Cover image must be under 5 MB');
+                                  return;
+                                }
+                                if (libraryCoverImagePreview) URL.revokeObjectURL(libraryCoverImagePreview);
+                                setLibraryCoverImage(f);
+                                setLibraryCoverImagePreview(URL.createObjectURL(f));
+                              }}
+                            />
+                          </label>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground mt-1.5">
+                          Respects STEM Genius moderation: your quiz will enter the library review queue while remaining immediately playable in Challenge Arena.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </Card>
+
                 <div className="flex gap-3 mt-6">
-                  <Button onClick={createQuiz} disabled={isLoading || !quizTitle || manualQuestions.length === 0}>
-                    {isLoading ? "Creating..." : "Create Quiz"}
+                  <Button onClick={createQuiz} disabled={isLoading || isPublishingToLibrary || !quizTitle || manualQuestions.length === 0}>
+                    {isLoading || isPublishingToLibrary ? "Creating..." : "Create Quiz"}
                   </Button>
                   <Button variant="outline" onClick={() => { setGameState("menu"); resetCreateForm(); }}>Cancel</Button>
                 </div>
@@ -2689,6 +3196,217 @@ export default function STEMChallengeArena() {
                   </Button>
                   <Button variant="outline" onClick={() => setGameState("menu")}>Back to Menu</Button>
                 </div>
+              </Card>
+
+              {/* Add AI Quiz to Past Question Library */}
+              <Card className="p-5 glass-card border-border/60 space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2.5">
+                    <BookOpen className="w-4 h-4 text-primary shrink-0" />
+                    <div>
+                      <h3 className="font-semibold text-sm text-foreground">
+                        Add this AI-generated Quiz to the Past Question Library (Optional)
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        Catalog this quiz in the STEM Genius Past Question Library so students can discover and practise it.
+                      </p>
+                    </div>
+                  </div>
+                  <Switch checked={aiPublishToLibrary} onCheckedChange={setAiPublishToLibrary} />
+                </div>
+
+                {aiPublishToLibrary && (
+                  <div className="space-y-4 pt-3 border-t border-border/40">
+                    <div>
+                      <Label className="text-xs font-semibold text-muted-foreground">Library Category *</Label>
+                      <Select value={aiLibraryCategory} onValueChange={(v: 'national' | 'university' | 'general') => setAiLibraryCategory(v)}>
+                        <SelectTrigger className="mt-1 bg-secondary/40 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="university">University &amp; Tertiary Exams</SelectItem>
+                          <SelectItem value="national">National Exams (WAEC / JAMB / NECO / Post-UTME)</SelectItem>
+                          <SelectItem value="general">General Academic / Secondary / Other</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-xs font-semibold text-muted-foreground">
+                          {aiLibraryCategory === 'national' ? 'Examination Body *' : 'Institution / University *'}
+                        </Label>
+                        <Input
+                          className="mt-1 bg-secondary/40 text-xs"
+                          placeholder={aiLibraryCategory === 'national' ? 'e.g. WAEC (WASSCE), JAMB (UTME)' : 'e.g. University of Lagos (UNILAG)'}
+                          value={aiLibraryInstitution}
+                          onChange={(e) => setAiLibraryInstitution(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs font-semibold text-muted-foreground">Faculty</Label>
+                        <Input
+                          className="mt-1 bg-secondary/40 text-xs"
+                          placeholder="e.g. Faculty of Science"
+                          value={aiLibraryFaculty}
+                          onChange={(e) => setAiLibraryFaculty(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs font-semibold text-muted-foreground">Department / Programme</Label>
+                        <Input
+                          className="mt-1 bg-secondary/40 text-xs"
+                          placeholder="e.g. Medicine and Surgery, Computer Science"
+                          value={aiLibraryProgramme}
+                          onChange={(e) => setAiLibraryProgramme(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs font-semibold text-muted-foreground">Academic Level</Label>
+                        <Select value={aiLibraryAcademicLevel} onValueChange={setAiLibraryAcademicLevel}>
+                          <SelectTrigger className="mt-1 bg-secondary/40 text-xs">
+                            <SelectValue placeholder="Select level" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {["100L", "200L", "300L", "400L", "500L", "600L", "Secondary / Pre-Degree", "Postgraduate", "Other"].map((l) => (
+                              <SelectItem key={l} value={l}>{l}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div>
+                        <Label className="text-xs font-semibold text-muted-foreground">Course Code</Label>
+                        <Input
+                          className="mt-1 bg-secondary/40 text-xs"
+                          placeholder="e.g. BCH 201 or Paper 1"
+                          value={aiLibraryCourseCode}
+                          onChange={(e) => setAiLibraryCourseCode(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs font-semibold text-muted-foreground">Course Title / Subject *</Label>
+                        <Input
+                          className="mt-1 bg-secondary/40 text-xs"
+                          placeholder={selectedSubject || "e.g. Biochemistry, Physics"}
+                          value={aiLibraryCourseTitle}
+                          onChange={(e) => setAiLibraryCourseTitle(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs font-semibold text-muted-foreground">Academic Session / Year *</Label>
+                        <Input
+                          className="mt-1 bg-secondary/40 text-xs"
+                          placeholder="e.g. 2024/2025 or 2024"
+                          value={aiLibraryAcademicSession}
+                          onChange={(e) => setAiLibraryAcademicSession(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs font-semibold text-muted-foreground">Examination Period / Type</Label>
+                        <Input
+                          className="mt-1 bg-secondary/40 text-xs"
+                          placeholder="e.g. First Semester, Block 1, Objective"
+                          value={aiLibraryExamPeriod}
+                          onChange={(e) => setAiLibraryExamPeriod(e.target.value)}
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <Label className="text-xs font-semibold text-muted-foreground">Compiler / Publisher Name *</Label>
+                        <Input
+                          className="mt-1 bg-secondary/40 text-xs"
+                          placeholder="Your name or academic organization"
+                          value={aiLibraryCompilerName}
+                          onChange={(e) => setAiLibraryCompilerName(e.target.value)}
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <Label className="text-xs font-semibold text-muted-foreground">Library Description (Optional)</Label>
+                        <Textarea
+                          className="mt-1 bg-secondary/40 text-xs"
+                          placeholder="Describe the scope, topics covered, and exam context..."
+                          value={aiLibraryDescription}
+                          onChange={(e) => setAiLibraryDescription(e.target.value)}
+                          rows={2}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Book Cover Image */}
+                    <div>
+                      <Label className="text-xs font-semibold text-muted-foreground">Book Cover Image (Optional)</Label>
+                      <div className="mt-1.5 flex items-start gap-3">
+                        {aiLibraryCoverImagePreview && (
+                          <div className="relative shrink-0">
+                            <img
+                              src={aiLibraryCoverImagePreview}
+                              alt="Cover preview"
+                              className="w-16 h-24 object-cover rounded-lg border border-border/60"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (aiLibraryCoverImagePreview) URL.revokeObjectURL(aiLibraryCoverImagePreview);
+                                setAiLibraryCoverImage(null);
+                                setAiLibraryCoverImagePreview(null);
+                              }}
+                              className="absolute -top-1.5 -right-1.5 bg-destructive text-destructive-foreground rounded-full w-5 h-5 flex items-center justify-center text-xs font-bold shadow"
+                              title="Remove cover image"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        )}
+                        <label className="flex-1 cursor-pointer border-2 border-dashed border-border/60 rounded-lg p-3 text-center hover:border-primary/50 transition-colors">
+                          <Upload className="w-4 h-4 mx-auto mb-1 text-muted-foreground" />
+                          <span className="text-xs text-muted-foreground block">
+                            {aiLibraryCoverImage ? `Replace: ${aiLibraryCoverImage.name}` : 'Click to upload cover image (JPG, PNG, WebP · max 5 MB)'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (!f) return;
+                              if (!['image/jpeg', 'image/png', 'image/webp'].includes(f.type)) {
+                                toast.error('Please upload a JPG, PNG, or WebP image');
+                                return;
+                              }
+                              if (f.size > 5 * 1024 * 1024) {
+                                toast.error('Cover image must be under 5 MB');
+                                return;
+                              }
+                              if (aiLibraryCoverImagePreview) URL.revokeObjectURL(aiLibraryCoverImagePreview);
+                              setAiLibraryCoverImage(f);
+                              setAiLibraryCoverImagePreview(URL.createObjectURL(f));
+                            }}
+                          />
+                        </label>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground mt-1.5">
+                        Your quiz will enter the library review queue while remaining immediately playable in Challenge Arena.
+                      </p>
+                    </div>
+
+                    <Button
+                      onClick={saveAIQuizToLibrary}
+                      disabled={isAiPublishingToLibrary || !aiLibraryInstitution.trim() || !aiLibraryAcademicSession.trim() || !aiLibraryCompilerName.trim()}
+                      className="w-full bg-emerald-600 hover:bg-emerald-700 text-white gap-2"
+                    >
+                      {isAiPublishingToLibrary ? (
+                        <>
+                          <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                          Submitting to Library...
+                        </>
+                      ) : (
+                        <>
+                          <BookOpen className="w-4 h-4" />
+                          Submit to Past Question Library
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                )}
               </Card>
 
               <Card className="p-6 bg-card">

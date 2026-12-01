@@ -77,6 +77,7 @@ export const useFeatureAuth = (feature: PreviewableFeature) => {
     user,
     isLoading,
     isPreviewAvailable,
+    requireAuth,
     requireAuthForAction,
     checkAuthRequired,
     markFeatureAccessed: () => markFeatureAccessed(feature),

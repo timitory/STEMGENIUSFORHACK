@@ -344,7 +344,7 @@ export default function VirtualClassesHub() {
     }
   };
 
-  if (loading || !profile) {
+  if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
         <div className="text-center space-y-3">
@@ -384,7 +384,15 @@ export default function VirtualClassesHub() {
               {/* Action Button */}
               <div className="shrink-0 flex flex-col items-stretch sm:items-center md:items-end gap-2 w-full md:w-auto">
                 <Button
-                  onClick={() => setCreateModalOpen(true)}
+                  onClick={() => {
+                    if (!user) {
+                      toast.info("Please sign in to host or schedule a virtual class.");
+                      sessionStorage.setItem("redirectAfterAuth", "/virtual-classes");
+                      navigate("/auth");
+                      return;
+                    }
+                    setCreateModalOpen(true);
+                  }}
                   className="w-full sm:w-auto bg-primary hover:bg-primary/90 text-primary-foreground font-semibold gap-2 glow-primary h-10 px-4 text-xs sm:text-sm"
                 >
                   <Plus className="w-4 h-4" />
@@ -616,7 +624,7 @@ export default function VirtualClassesHub() {
               Schedule Live Virtual Class / Webinar
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Broadcast Zoom-powered high-definition video, slides, and interactive Q&A to students with automated cloud recording.
+              Broadcast high-definition video, slides, and interactive Q&A to students with built-in WebRTC streaming and session recording.
             </DialogDescription>
           </DialogHeader>
 

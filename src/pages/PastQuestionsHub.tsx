@@ -152,7 +152,7 @@ export default function PastQuestionsHub() {
       try {
         const { data: contribData } = await (supabase as any)
           .from("user_submitted_collections")
-          .select("id, title, institution_name, course_title, course_code, academic_session, compiler_name, status, created_at, has_answers, has_marking_scheme")
+          .select("id, title, institution_name, course_title, course_code, academic_session, compiler_name, status, created_at, has_answers, has_marking_scheme, cover_image_url")
           .order("created_at", { ascending: false })
           .limit(20);
         setVerifiedContributions(contribData || []);
@@ -855,14 +855,27 @@ export default function PastQuestionsHub() {
                         key={item.id}
                         className="p-5 glass-card border-border/60 space-y-3 hover:border-primary/40 transition-all"
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <span className="text-xs font-semibold text-primary block">
-                              {item.institution_name}
-                            </span>
-                            <h5 className="font-bold text-sm text-foreground mt-0.5">
-                              {item.title}
-                            </h5>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            {item.cover_image_url ? (
+                              <img
+                                src={item.cover_image_url}
+                                alt={item.title}
+                                className="w-12 h-16 object-cover rounded-lg border border-border/60 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-12 h-16 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
+                                <BookOpen className="w-4 h-4 text-primary/70" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <span className="text-xs font-semibold text-primary block truncate">
+                                {item.institution_name}
+                              </span>
+                              <h5 className="font-bold text-sm text-foreground mt-0.5 line-clamp-2">
+                                {item.title}
+                              </h5>
+                            </div>
                           </div>
                           <Badge
                             className={`text-[10px] shrink-0 ${

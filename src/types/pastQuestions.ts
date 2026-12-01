@@ -91,6 +91,12 @@ export interface PastQuestionCollection {
   end_year: number | null;
   supported_formats: string[];
   document_url: string | null;
+  answers_document_url?: string | null;
+  marking_scheme_document_url?: string | null;
+  cover_image_url?: string | null;
+  cover_image_path?: string | null;
+  source_quiz_id?: string | null;
+  library_category?: string | null;
   has_answers: boolean;
   has_marking_scheme: boolean;
   attribution_info: string | null;

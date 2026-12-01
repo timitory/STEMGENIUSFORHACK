@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { useNavigate, useSearchParams, useLocation } from "react-router-dom";
+import { useNavigate, useSearchParams, useLocation, useParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,9 +37,10 @@ interface Reel {
 const STEMReels = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { reelId: paramReelId } = useParams<{ reelId?: string }>();
   const location = useLocation();
-  const targetReelId = searchParams.get("reelId") || (location.state as any)?.reelId;
-  const { user, isPreviewAvailable, checkAuthRequired } = useFeatureAuth("stem_reels");
+  const targetReelId = paramReelId || searchParams.get("reel") || searchParams.get("reelId") || (location.state as any)?.reelId;
+  const { user, requireAuth } = useFeatureAuth("stem_reels");
   const [reels, setReels] = useState<Reel[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
@@ -69,6 +70,117 @@ const STEMReels = () => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const touchStartY = useRef(0);
+
+  // Anonymous visitor view tracking (localStorage + cookie + Supabase RPC)
+  const ANON_VIEWS_KEY = 'sg_anon_reel_views';
+  const ANON_TOKEN_KEY = 'sg_anon_session_token';
+  const ANON_VIEW_LIMIT = 3;
+
+  const getOrCreateAnonToken = () => {
+    try {
+      const fromStorage = localStorage.getItem(ANON_TOKEN_KEY);
+      if (fromStorage && fromStorage.length >= 8) return fromStorage;
+      const cookieMatch = document.cookie.match(/(?:^|;\s*)sg_anon_session_token=([^;]+)/);
+      if (cookieMatch?.[1]) {
+        localStorage.setItem(ANON_TOKEN_KEY, cookieMatch[1]);
+        return cookieMatch[1];
+      }
+      const newToken = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      localStorage.setItem(ANON_TOKEN_KEY, newToken);
+      document.cookie = `sg_anon_session_token=${newToken}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax`;
+      return newToken;
+    } catch {
+      return '';
+    }
+  };
+
+  const [anonToken] = useState<string>(() => getOrCreateAnonToken());
+  const [anonViewCount, setAnonViewCount] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem(ANON_VIEWS_KEY) || '[]'); } catch { return []; }
+  });
+  const [anonServerCount, setAnonServerCount] = useState<number>(0);
+  const [showReelsAuthGate, setShowReelsAuthGate] = useState(false);
+  const recordedAnonReelsRef = useRef<Set<string>>(new Set());
+
+  // Sync anonymous view count from server on mount / auth change
+  useEffect(() => {
+    if (user || !anonToken) return;
+    (supabase as any)
+      .rpc('get_anonymous_reel_view_count', { p_session_token: anonToken })
+      .then(({ data, error }: { data: number | null; error: any }) => {
+        if (error) {
+          // RPC not yet available – fall back to localStorage count only
+          console.warn('[Reels] get_anonymous_reel_view_count unavailable:', error.message);
+          return;
+        }
+        if (typeof data === 'number') {
+          setAnonServerCount(data);
+          if (data >= ANON_VIEW_LIMIT) {
+            setShowReelsAuthGate(true);
+            setIsPlaying(false);
+          }
+        }
+      });
+  }, [user, anonToken]);
+
+  // Enforce limit when switching to a reel if visitor has already reached ANON_VIEW_LIMIT
+  useEffect(() => {
+    if (user) return;
+    const currentReel = reels[currentIndex];
+    if (!currentReel) return;
+    const totalUsed = Math.max(anonViewCount.length, anonServerCount);
+    if (totalUsed >= ANON_VIEW_LIMIT && !anonViewCount.includes(currentReel.id)) {
+      if (videoRef.current) videoRef.current.pause();
+      setIsPlaying(false);
+      setShowReelsAuthGate(true);
+    }
+  }, [currentIndex, reels, user, anonViewCount, anonServerCount]);
+
+  // Track anonymous visitor watch time; count as watched after meaningful playback (>= 5s or 40% of short video)
+  const handleVideoTimeUpdate = async () => {
+    if (user) return;
+    const currentReel = reels[currentIndex];
+    if (!currentReel) return;
+    const vid = videoRef.current;
+    if (!vid) return;
+
+    const reelId = currentReel.id;
+    const threshold = vid.duration && isFinite(vid.duration) ? Math.min(5, Math.max(2, vid.duration * 0.4)) : 5;
+    if (vid.currentTime >= threshold && !recordedAnonReelsRef.current.has(reelId)) {
+      recordedAnonReelsRef.current.add(reelId);
+
+      let updatedViews = anonViewCount;
+      if (!anonViewCount.includes(reelId)) {
+        updatedViews = [...anonViewCount, reelId];
+        setAnonViewCount(updatedViews);
+        try {
+          localStorage.setItem(ANON_VIEWS_KEY, JSON.stringify(updatedViews));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+
+      let serverCount = anonServerCount;
+      if (anonToken) {
+        const { data, error: rpcErr } = await (supabase as any).rpc('record_anonymous_reel_view', {
+          p_session_token: anonToken,
+          p_reel_id: reelId,
+        });
+        if (rpcErr) {
+          console.warn('[Reels] record_anonymous_reel_view unavailable:', rpcErr.message);
+        } else if (typeof data === 'number') {
+          serverCount = data;
+          setAnonServerCount(data);
+        }
+      }
+
+      if (Math.max(updatedViews.length, serverCount) >= ANON_VIEW_LIMIT) {
+        vid.pause();
+        setIsPlaying(false);
+        setShowReelsAuthGate(true);
+      }
+    }
+  };
 
   const fetchLiveSessions = async () => {
     try {
@@ -176,6 +288,7 @@ const STEMReels = () => {
           .from("reels")
           .select("*")
           .eq("id", targetReelId)
+          .eq("is_public", true)
           .maybeSingle();
         if (specificReel) {
           data = [specificReel, ...data];
@@ -233,8 +346,7 @@ const STEMReels = () => {
 
   const handleLike = async () => {
     if (!user) {
-      toast.error("Please login to like reels");
-      navigate("/auth?mode=login");
+      requireAuth("Please log in or create a free account to like STEM Reels.");
       return;
     }
     const currentReel = reels[currentIndex];
@@ -486,7 +598,7 @@ const STEMReels = () => {
             <Upload className="w-4 h-4 mr-2" /> Upload
           </Button>
         </div>
-        <Button variant="ghost" className="mt-4 text-muted-foreground" onClick={() => navigate("/dashboard")}>
+        <Button variant="ghost" className="mt-4 text-muted-foreground" onClick={() => user ? navigate("/dashboard") : navigate("/")}>
           <ArrowLeft className="w-4 h-4 mr-2" /> Back
         </Button>
 
@@ -624,6 +736,7 @@ const STEMReels = () => {
         playsInline
         autoPlay
         onClick={togglePlay}
+        onTimeUpdate={handleVideoTimeUpdate}
       />
 
       {/* Play/Pause indicator */}
@@ -637,7 +750,7 @@ const STEMReels = () => {
 
       {/* Top Bar */}
       <div className="absolute top-0 left-0 right-0 z-30 p-4 flex items-center justify-between bg-gradient-to-b from-black/60 to-transparent">
-        <Button variant="ghost" size="icon" className="h-9 w-9 text-white hover:bg-white/10" onClick={() => navigate("/dashboard")}>
+        <Button variant="ghost" size="icon" className="h-9 w-9 text-white hover:bg-white/10" onClick={() => user ? navigate("/dashboard") : navigate("/")}>
           <ArrowLeft className="w-5 h-5" />
         </Button>
         
@@ -777,7 +890,10 @@ const STEMReels = () => {
 
         {/* Comment */}
         <button
-          onClick={() => { setSelectedReelId(currentReel.id); setShowComments(true); }}
+          onClick={() => {
+            if (!user) { requireAuth("Please log in or register to comment on STEM Reels."); return; }
+            setSelectedReelId(currentReel.id); setShowComments(true);
+          }}
           className="flex flex-col items-center group"
         >
           <div className="w-11 h-11 rounded-full bg-white/10 backdrop-blur-sm flex items-center justify-center group-hover:bg-white/20 transition-all">
@@ -795,7 +911,7 @@ const STEMReels = () => {
         </button>
 
         {/* Save */}
-        <button onClick={handleDownload} className="flex flex-col items-center group">
+        <button onClick={() => { if (!user) { requireAuth("Please log in or register to save STEM Reels."); return; } handleDownload(); }} className="flex flex-col items-center group">
           <div className="w-11 h-11 rounded-full bg-white/10 backdrop-blur-sm flex items-center justify-center group-hover:bg-white/20 transition-all">
             <Bookmark className="w-5 h-5 text-white" />
           </div>
@@ -844,7 +960,13 @@ const STEMReels = () => {
             </div>
           )}
           <button
-            onClick={() => setShowCreateMenu(!showCreateMenu)}
+            onClick={() => {
+              if (!user) {
+                requireAuth("Please log in or register to upload or record STEM Reels.");
+                return;
+              }
+              setShowCreateMenu(!showCreateMenu);
+            }}
             className="w-12 h-12 rounded-full bg-primary shadow-lg shadow-primary/30 flex items-center justify-center hover:scale-105 active:scale-95 transition-all"
           >
             <Plus className={`w-6 h-6 text-primary-foreground transition-transform duration-200 ${showCreateMenu ? 'rotate-45' : ''}`} />
@@ -1083,6 +1205,46 @@ const STEMReels = () => {
           </div>
         </SheetContent>
       </Sheet>
+
+      {/* Anonymous Visitor 3-Video Auth Gate */}
+      <Dialog open={showReelsAuthGate} onOpenChange={(open) => {
+        if (!open && !user && Math.max(anonViewCount.length, anonServerCount) >= ANON_VIEW_LIMIT) {
+          return; // Keep gate visible once limit reached until login/register
+        }
+        setShowReelsAuthGate(open);
+      }}>
+        <DialogContent className="max-w-sm bg-background border-border">
+          <DialogHeader>
+            <DialogTitle className="text-center text-xl font-bold">Keep Watching STEM Reels</DialogTitle>
+            <DialogDescription className="text-center text-sm text-muted-foreground pt-2">
+              You have watched your {ANON_VIEW_LIMIT} free preview videos. Sign in or create a free STEM Genius account to unlock unlimited Reels, like, comment, share, and follow creators.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3 pt-3">
+            <Button
+              className="w-full bg-primary hover:bg-primary/90 text-primary-foreground"
+              onClick={() => {
+                const returnUrl = encodeURIComponent(window.location.pathname + window.location.search);
+                setShowReelsAuthGate(false);
+                navigate(`/auth?mode=signup&returnUrl=${returnUrl}`);
+              }}
+            >
+              Create Free Account
+            </Button>
+            <Button
+              variant="outline"
+              className="w-full border-border/60"
+              onClick={() => {
+                const returnUrl = encodeURIComponent(window.location.pathname + window.location.search);
+                setShowReelsAuthGate(false);
+                navigate(`/auth?mode=login&returnUrl=${returnUrl}`);
+              }}
+            >
+              Log In
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

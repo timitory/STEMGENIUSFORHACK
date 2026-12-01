@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import heroOpportunitiesImg from "@/assets/hero-opportunities.jpg";
 import { PageHeroBanner } from "@/components/PageHeroBanner";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams, useParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,7 +17,7 @@ import { toast } from "sonner";
 import {
   ArrowLeft, Search, MapPin, Calendar, Globe, Trophy, GraduationCap,
   Briefcase, Plus, ExternalLink, Clock, Users, Filter, Rocket, Send,
-  Eye, BookOpen, Zap, Building
+  Eye, BookOpen, Zap, Building, Share2, AlertCircle
 } from "lucide-react";
 
 const CATEGORIES = [
@@ -69,6 +69,11 @@ interface Application {
 
 export default function CareerOpportunities() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { opportunityId: paramOpportunityId } = useParams<{ opportunityId?: string }>();
+  const targetOpportunityId = paramOpportunityId || searchParams.get("id");
+  const actionFromUrl = searchParams.get("action");
+  const [unavailableLink, setUnavailableLink] = useState(false);
   const [user, setUser] = useState<any>(null);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [myApplications, setMyApplications] = useState<Application[]>([]);
@@ -98,7 +103,6 @@ export default function CareerOpportunities() {
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user ?? null);
-      if (!session?.user) navigate("/auth");
     });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_, session) => {
       setUser(session?.user ?? null);
@@ -107,8 +111,8 @@ export default function CareerOpportunities() {
   }, [navigate]);
 
   useEffect(() => {
+    loadOpportunities();
     if (user) {
-      loadOpportunities();
       loadMyApplications();
     }
   }, [user]);
@@ -124,7 +128,8 @@ export default function CareerOpportunities() {
       setOpportunities((data as unknown as Opportunity[]) || []);
     } catch (e: any) {
       console.error(e);
-      toast.error("Failed to load opportunities");
+      // Don't show error toast to anon visitors – just show empty state
+      if (user) toast.error("Failed to load opportunities");
     } finally {
       setIsLoading(false);
     }
@@ -188,8 +193,84 @@ export default function CareerOpportunities() {
     }
   };
 
+  const handleShareOpportunity = async (opp: Opportunity) => {
+    const shareUrl = `${window.location.origin}/opportunities/${opp.id}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: opp.title,
+          text: `${opp.title}${opp.organization ? ` - ${opp.organization}` : ""}`,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // Fallback to clipboard if share dismissed or unsupported
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      toast.success("Opportunity link copied to clipboard!");
+    } catch {
+      toast.error("Failed to copy link");
+    }
+  };
+
+  useEffect(() => {
+    if (!targetOpportunityId || isLoading) return;
+    const match = opportunities.find((o) => o.id === targetOpportunityId);
+    if (match) {
+      setUnavailableLink(false);
+      setSelectedOpportunity(match);
+      if (actionFromUrl === "apply" && user && (match.has_in_app_form || !match.external_url)) {
+        if (!myApplications.some((a) => a.opportunity_id === match.id)) {
+          setShowApplyDialog(true);
+        } else {
+          setShowDetailDialog(true);
+        }
+      } else {
+        setShowDetailDialog(true);
+      }
+    } else {
+      // Try direct fetch in case it wasn't in the first page/list
+      supabase
+        .from("opportunities")
+        .select("*")
+        .eq("id", targetOpportunityId)
+        .eq("is_approved", true)
+        .eq("is_active", true)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (data) {
+            const opp = data as unknown as Opportunity;
+            setUnavailableLink(false);
+            setSelectedOpportunity(opp);
+            if (actionFromUrl === "apply" && user && (opp.has_in_app_form || !opp.external_url)) {
+              setShowApplyDialog(true);
+            } else {
+              setShowDetailDialog(true);
+            }
+          } else {
+            setUnavailableLink(true);
+          }
+        });
+    }
+  }, [targetOpportunityId, actionFromUrl, opportunities, isLoading, user]);
+
   const handleApply = async () => {
     if (!selectedOpportunity) return;
+    if (!user) {
+      const returnUrl = `/opportunities/${selectedOpportunity.id}?action=apply`;
+      navigate(`/auth?mode=login&returnUrl=${encodeURIComponent(returnUrl)}`);
+      return;
+    }
+    if (hasApplied(selectedOpportunity.id)) {
+      toast.info("You have already applied for this opportunity.");
+      return;
+    }
+    if (isOpportunityExpired(selectedOpportunity.deadline)) {
+      toast.error("The deadline for this opportunity has passed.");
+      return;
+    }
     setIsApplying(true);
     try {
       const { error } = await supabase.from("opportunity_applications").insert({
@@ -221,14 +302,33 @@ export default function CareerOpportunities() {
     supabase.rpc("increment_opportunity_views" as any, { opp_id: opp.id }).then(() => {}, console.error);
   };
 
+  const isOpportunityExpired = (d: string | null) => {
+    if (!d) return false;
+    return new Date(d).getTime() < Date.now();
+  };
+
   const openApply = (opp: Opportunity) => {
     setSelectedOpportunity(opp);
     setApplicationData({});
     if (opp.external_url && !opp.has_in_app_form) {
       window.open(opp.external_url, "_blank");
-    } else {
-      setShowApplyDialog(true);
+      return;
     }
+    if (!user) {
+      const returnUrl = `/opportunities/${opp.id}?action=apply`;
+      toast.info("Please log in or register to complete your application.");
+      navigate(`/auth?mode=login&returnUrl=${encodeURIComponent(returnUrl)}`);
+      return;
+    }
+    if (hasApplied(opp.id)) {
+      toast.info("You have already applied for this opportunity.");
+      return;
+    }
+    if (isOpportunityExpired(opp.deadline)) {
+      toast.error("This opportunity has expired.");
+      return;
+    }
+    setShowApplyDialog(true);
   };
 
   const hasApplied = (oppId: string) => myApplications.some(a => a.opportunity_id === oppId);
@@ -276,7 +376,16 @@ export default function CareerOpportunities() {
               <p className="text-sm text-muted-foreground">Discover STEM events, scholarships, hackathons & more</p>
             </div>
           </div>
-          <Button onClick={() => setShowPostDialog(true)} className="gap-2">
+          <Button
+            onClick={() => {
+              if (!user) {
+                navigate(`/auth?mode=login&returnUrl=${encodeURIComponent("/career-opportunities")}`);
+                return;
+              }
+              setShowPostDialog(true);
+            }}
+            className="gap-2"
+          >
             <Plus className="w-4 h-4" /> Post Opportunity
           </Button>
         </div>
@@ -300,13 +409,33 @@ export default function CareerOpportunities() {
               <p className="text-sm text-muted-foreground">Discover STEM events, scholarships, hackathons & more</p>
             </div>
           </div>
-          <Button onClick={() => setShowPostDialog(true)} className="gap-2">
+          <Button
+            onClick={() => {
+              if (!user) {
+                navigate(`/auth?mode=login&returnUrl=${encodeURIComponent("/career-opportunities")}`);
+                return;
+              }
+              setShowPostDialog(true);
+            }}
+            className="gap-2"
+          >
             <Plus className="w-4 h-4" /> Post Opportunity
           </Button>
         </div>
       </header> */}
 
       <main className="max-w-7xl mx-auto p-6">
+        {unavailableLink && (
+          <Card className="mb-6 p-4 border-destructive/40 bg-destructive/10 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm text-foreground">
+              <AlertCircle className="w-4 h-4 text-destructive shrink-0" />
+              <span>This opportunity is no longer available or has been removed.</span>
+            </div>
+            <Button variant="ghost" size="sm" onClick={() => { setUnavailableLink(false); navigate("/career-opportunities"); }}>
+              Browse All
+            </Button>
+          </Card>
+        )}
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList className="mb-6">
             <TabsTrigger value="browse">Browse</TabsTrigger>
@@ -394,18 +523,31 @@ export default function CareerOpportunities() {
                         </div>
                       </CardContent>
                       <CardFooter className="pt-0">
-                        <div className="flex items-center justify-between w-full">
+                        <div className="flex items-center justify-between w-full gap-2">
                           <div className="flex items-center gap-3 text-xs text-muted-foreground">
                             <span className="flex items-center gap-1"><Eye className="w-3 h-3" /> {opp.views_count}</span>
                             <span className="flex items-center gap-1"><Users className="w-3 h-3" /> {opp.applications_count}</span>
                           </div>
-                          {applied ? (
-                            <Badge variant="secondary" className="text-xs">Applied ✓</Badge>
-                          ) : (
-                            <Button size="sm" variant="outline" onClick={e => { e.stopPropagation(); openApply(opp); }} className="text-xs">
-                              Apply <Send className="w-3 h-3 ml-1" />
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={(e) => { e.stopPropagation(); handleShareOpportunity(opp); }}
+                              className="text-xs px-2 h-8 text-muted-foreground hover:text-foreground"
+                              title="Share opportunity"
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
                             </Button>
-                          )}
+                            {applied ? (
+                              <Badge variant="secondary" className="text-xs">Applied ✓</Badge>
+                            ) : isOpportunityExpired(opp.deadline) ? (
+                              <Badge variant="outline" className="text-xs text-muted-foreground">Expired</Badge>
+                            ) : (
+                              <Button size="sm" variant="outline" onClick={e => { e.stopPropagation(); openApply(opp); }} className="text-xs h-8">
+                                Apply <Send className="w-3 h-3 ml-1" />
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       </CardFooter>
                     </Card>
@@ -499,13 +641,18 @@ export default function CareerOpportunities() {
                 <div className="flex gap-2 pt-2">
                   {hasApplied(selectedOpportunity.id) ? (
                     <Button disabled className="flex-1">Already Applied ✓</Button>
+                  ) : isOpportunityExpired(selectedOpportunity.deadline) ? (
+                    <Button disabled variant="secondary" className="flex-1">Opportunity Expired</Button>
                   ) : (
                     <Button className="flex-1 gap-2" onClick={() => { setShowDetailDialog(false); openApply(selectedOpportunity); }}>
                       <Send className="w-4 h-4" /> Apply Now
                     </Button>
                   )}
+                  <Button variant="outline" onClick={() => handleShareOpportunity(selectedOpportunity)} title="Share opportunity" className="gap-1.5">
+                    <Share2 className="w-4 h-4" /> Share
+                  </Button>
                   {selectedOpportunity.external_url && (
-                    <Button variant="outline" onClick={() => window.open(selectedOpportunity.external_url!, "_blank")}>
+                    <Button variant="outline" onClick={() => window.open(selectedOpportunity.external_url!, "_blank")} title="Open external link">
                       <ExternalLink className="w-4 h-4" />
                     </Button>
                   )}

@@ -40,11 +40,16 @@ export default function TutoringRoom() {
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
 
   // WebRTC peer connection for real 2-way A/V with the remote participant
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const remoteStreamRef = useRef<MediaStream>(new MediaStream());
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const channelRef = useRef<any>(null);
+  const remoteUserIdRef = useRef<string | null>(null);
+  const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const lastDrawPosRef = useRef<{ x: number; y: number } | null>(null);
   const [remoteConnected, setRemoteConnected] = useState(false);
   const [remoteName, setRemoteName] = useState<string>("");
   const iceConfigRef = useRef<IceServerConfig | null>(null);
@@ -94,10 +99,111 @@ export default function TutoringRoom() {
   const cleanupMedia = () => {
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => track.stop());
+      localStreamRef.current = null;
+    }
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((track) => track.stop());
+      screenStreamRef.current = null;
     }
     if (peerConnectionRef.current) {
       peerConnectionRef.current.close();
       peerConnectionRef.current = null;
+    }
+    if (channelRef.current) {
+      supabase.removeChannel(channelRef.current);
+      channelRef.current = null;
+    }
+    pendingIceCandidatesRef.current = [];
+  };
+
+  // Re-attach local & remote MediaStreams whenever video tiles mount/remount (e.g. viewMode toggle or remoteConnected change)
+  useEffect(() => {
+    if (remoteConnected && remoteVideoRef.current && remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
+      remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      remoteVideoRef.current.play().catch(() => {});
+    }
+  }, [remoteConnected, viewMode]);
+
+  useEffect(() => {
+    const targetStream = isScreenSharing && screenStreamRef.current
+      ? screenStreamRef.current
+      : localStreamRef.current;
+    if (localVideoRef.current && targetStream && localVideoRef.current.srcObject !== targetStream) {
+      localVideoRef.current.srcObject = targetStream;
+      localVideoRef.current.play().catch(() => {});
+    }
+  }, [isVideoOff, isScreenSharing, viewMode, loading]);
+
+  const flushPendingIceCandidates = async (pc: RTCPeerConnection) => {
+    const queued = pendingIceCandidatesRef.current;
+    if (queued.length === 0) return;
+    pendingIceCandidatesRef.current = [];
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (err) {
+        console.warn("[TutoringRoom] Failed flushing ICE candidate:", err);
+      }
+    }
+  };
+
+  const syncTutoringTracks = async (overrideScreenSharing?: boolean) => {
+    const pc = peerConnectionRef.current;
+    if (!pc || pc.connectionState === "closed") return;
+
+    const sharingNow = overrideScreenSharing ?? isScreenSharing;
+    const activeVideoTrack = sharingNow
+      ? screenStreamRef.current?.getVideoTracks()[0] || null
+      : localStreamRef.current?.getVideoTracks()[0] || null;
+    const activeVideoStream = sharingNow ? screenStreamRef.current : localStreamRef.current;
+    const activeAudioTrack = localStreamRef.current?.getAudioTracks()[0] || null;
+    const activeAudioStream = localStreamRef.current;
+
+    let needsRenegotiation = false;
+
+    const videoSender = pc
+      .getSenders()
+      .find((s) => s.track?.kind === "video" || (!s.track && pc.getTransceivers().some((t) => t.sender === s && t.receiver.track.kind === "video")));
+    if (videoSender) {
+      await videoSender.replaceTrack(activeVideoTrack).catch(console.warn);
+    } else if (activeVideoTrack && activeVideoStream) {
+      pc.addTrack(activeVideoTrack, activeVideoStream);
+      needsRenegotiation = true;
+    }
+
+    const audioSender = pc
+      .getSenders()
+      .find((s) => s.track?.kind === "audio" || (!s.track && pc.getTransceivers().some((t) => t.sender === s && t.receiver.track.kind === "audio")));
+    if (audioSender) {
+      await audioSender.replaceTrack(activeAudioTrack).catch(console.warn);
+    } else if (activeAudioTrack && activeAudioStream) {
+      pc.addTrack(activeAudioTrack, activeAudioStream);
+      needsRenegotiation = true;
+    }
+
+    if (
+      needsRenegotiation &&
+      pc.signalingState === "stable" &&
+      user?.id &&
+      remoteUserIdRef.current &&
+      channelRef.current
+    ) {
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        channelRef.current.send({
+          type: "broadcast",
+          event: "tutoring_offer",
+          payload: {
+            from: user.id,
+            to: remoteUserIdRef.current,
+            name: profile?.name || "Participant",
+            sdp: offer,
+          },
+        });
+      } catch (err) {
+        console.warn("[TutoringRoom] Renegotiation failed:", err);
+      }
     }
   };
 
@@ -124,9 +230,11 @@ export default function TutoringRoom() {
 
       // Setup Supabase Realtime channel for whiteboard, chat AND WebRTC signalling
       const channel = supabase.channel(`tutoring-room-${roomId}`);
+      channelRef.current = channel;
 
       // ── Helper: create / reuse the single peer connection ──────────────────
-      const getOrCreatePc = (peerName: string) => {
+      const getOrCreatePc = (peerName: string, remoteId?: string) => {
+        if (remoteId) remoteUserIdRef.current = remoteId;
         if (peerConnectionRef.current && peerConnectionRef.current.connectionState !== "closed") {
           return peerConnectionRef.current;
         }
@@ -137,10 +245,13 @@ export default function TutoringRoom() {
         const pc = createPeerConnection(
           "peer",
           localStreamRef.current,
-          (_track, stream) => {
+          (track, stream) => {
             // Attach each incoming track to the shared remote stream
+            if (!remoteStreamRef.current.getTracks().some((t) => t.id === track.id)) {
+              remoteStreamRef.current.addTrack(track);
+            }
             stream.getTracks().forEach((t) => {
-              if (!remoteStreamRef.current.getTracks().includes(t)) {
+              if (!remoteStreamRef.current.getTracks().some((ex) => ex.id === t.id)) {
                 remoteStreamRef.current.addTrack(t);
               }
             });
@@ -161,7 +272,6 @@ export default function TutoringRoom() {
           (state) => {
             console.info(`[TutoringRoom] Peer connection state: ${state}`);
             if (state === "disconnected" || state === "failed") {
-              // Give it a moment — ICE restart may recover
               console.warn("[TutoringRoom] Connection degraded; waiting for ICE restart...");
             }
             if (state === "closed") {
@@ -187,9 +297,15 @@ export default function TutoringRoom() {
         // ── WebRTC signalling ─────────────────────────────────────────────────
         .on("broadcast", { event: "tutoring_offer" }, async ({ payload }) => {
           if (payload.to !== userId) return;
-          const pc = getOrCreatePc(payload.name || "");
+          const pc = getOrCreatePc(payload.name || "", payload.from);
           try {
+            const isPolite = userId < payload.from;
+            if (pc.signalingState !== "stable") {
+              if (!isPolite) return;
+              await pc.setLocalDescription({ type: "rollback" } as RTCSessionDescriptionInit);
+            }
             await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+            await flushPendingIceCandidates(pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
             channel.send({
@@ -204,31 +320,35 @@ export default function TutoringRoom() {
         .on("broadcast", { event: "tutoring_answer" }, async ({ payload }) => {
           if (payload.to !== userId) return;
           const pc = peerConnectionRef.current;
-          if (pc) {
+          if (pc && pc.signalingState === "have-local-offer") {
             try {
               await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+              await flushPendingIceCandidates(pc);
             } catch (err) {
               console.warn("Error setting tutoring answer:", err);
             }
           }
         })
         .on("broadcast", { event: "tutoring_ice" }, async ({ payload }) => {
-          if (payload.from === userId) return;
+          if (payload.from === userId || !payload.candidate) return;
           const pc = peerConnectionRef.current;
-          if (pc && payload.candidate) {
+          if (pc && pc.remoteDescription) {
             try {
               await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
             } catch (err) {
               console.warn("Error adding ICE candidate:", err);
             }
+          } else {
+            pendingIceCandidatesRef.current.push(payload.candidate);
           }
         })
         .on("broadcast", { event: "tutoring_peer_join" }, async ({ payload }) => {
           // The new joiner triggers the existing participant to create an offer
           if (payload.from === userId) return;
           setRemoteName(payload.name || "");
-          const pc = getOrCreatePc(payload.name || "");
+          const pc = getOrCreatePc(payload.name || "", payload.from);
           try {
+            if (pc.signalingState !== "stable") return;
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
             channel.send({
@@ -320,6 +440,7 @@ export default function TutoringRoom() {
         track.enabled = !willMute;
       });
       setIsMuted(willMute);
+      await syncTutoringTracks();
       if (willMute) {
         toast.info("Microphone muted");
       } else {
@@ -337,16 +458,8 @@ export default function TutoringRoom() {
         } else {
           localStreamRef.current = new MediaStream([audioTrack]);
         }
-        // Sync to active peer connection sender
-        if (peerConnectionRef.current) {
-          const audioSender = peerConnectionRef.current.getSenders().find(s => s.track?.kind === "audio");
-          if (audioSender) {
-            audioSender.replaceTrack(audioTrack).catch(console.warn);
-          } else {
-            peerConnectionRef.current.addTrack(audioTrack, localStreamRef.current!);
-          }
-        }
         setIsMuted(false);
+        await syncTutoringTracks();
         toast.success("Microphone connected and unmuted");
       } catch (err: any) {
         console.error("Mic error:", err);
@@ -363,6 +476,7 @@ export default function TutoringRoom() {
         track.enabled = !willTurnOff;
       });
       setIsVideoOff(willTurnOff);
+      await syncTutoringTracks();
       if (willTurnOff) {
         toast.info("Camera paused");
       } else {
@@ -384,23 +498,15 @@ export default function TutoringRoom() {
           localStreamRef.current!.removeTrack(t);
         });
         localStreamRef.current.addTrack(videoTrack);
-        if (localVideoRef.current) {
+        if (localVideoRef.current && !isScreenSharing) {
           // Re-assign srcObject to force browser to pick up the new track
           localVideoRef.current.srcObject = localStreamRef.current;
           localVideoRef.current.play().catch((err) => {
             if (err.name !== "AbortError") console.warn("Video play() rejected:", err);
           });
         }
-        // Also add the new track to the active peer connection so remote sees it
-        if (peerConnectionRef.current) {
-          const sender = peerConnectionRef.current.getSenders().find((s) => s.track?.kind === "video");
-          if (sender) {
-            sender.replaceTrack(videoTrack).catch(console.warn);
-          } else {
-            peerConnectionRef.current.addTrack(videoTrack, localStreamRef.current);
-          }
-        }
         setIsVideoOff(false);
+        await syncTutoringTracks();
         toast.success("Camera connected");
       } catch (err: any) {
         console.error("Video error:", err);
@@ -409,37 +515,42 @@ export default function TutoringRoom() {
     }
   };
 
+  const stopTutoringScreenShare = async () => {
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+    }
+    setIsScreenSharing(false);
+    await syncTutoringTracks(false);
+
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = localStreamRef.current;
+      if (localStreamRef.current) {
+        localVideoRef.current.play().catch(() => {});
+      }
+    }
+    toast.info("Screen sharing ended");
+  };
+
   const toggleScreenShare = async () => {
     if (isScreenSharing) {
-      // Stop screen share, revert to camera if available
-      const videoTrack = localStreamRef.current?.getVideoTracks()[0];
-      if (videoTrack) {
-        videoTrack.stop();
-        localStreamRef.current?.removeTrack(videoTrack);
-      }
-      setIsScreenSharing(false);
-      toast.info("Screen sharing ended");
+      await stopTutoringScreenShare();
     } else {
       try {
         const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        screenStreamRef.current = screenStream;
         const screenTrack = screenStream.getVideoTracks()[0];
-        if (peerConnectionRef.current) {
-          const sender = peerConnectionRef.current.getSenders().find((s) => s.track?.kind === "video");
-          if (sender) {
-            sender.replaceTrack(screenTrack).catch(console.warn);
-          }
-        }
+        setIsScreenSharing(true);
+
         if (localVideoRef.current) {
           localVideoRef.current.srcObject = screenStream;
+          localVideoRef.current.play().catch(() => {});
         }
+        await syncTutoringTracks(true);
+
         screenTrack.onended = () => {
-          setIsScreenSharing(false);
-          // Restore camera track
-          if (localStreamRef.current && localVideoRef.current) {
-            localVideoRef.current.srcObject = localStreamRef.current;
-          }
+          stopTutoringScreenShare();
         };
-        setIsScreenSharing(true);
         toast.success("Screen sharing started");
       } catch (err: any) {
         if (err.name !== "NotAllowedError") {
@@ -464,56 +575,77 @@ export default function TutoringRoom() {
     setNewMessage("");
 
     // Broadcast message via Supabase Realtime
-    await supabase.channel(`tutoring-room-${roomId}`).send({
+    await channelRef.current?.send({
       type: "broadcast",
       event: "chat_message",
       payload: messagePayload,
     });
   };
 
-  // Whiteboard drawing handlers
-  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  // Helper to convert mouse/touch coordinates into canvas coordinate space
+  const getCanvasPoint = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
+    if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    if (!rect.width || !rect.height) return null;
+    return {
+      x: (clientX - rect.left) * (canvas.width / rect.width),
+      y: (clientY - rect.top) * (canvas.height / rect.height),
+    };
+  };
 
-    ctx.beginPath();
-    ctx.moveTo(x, y);
+  // Whiteboard drawing handlers
+  const startDrawingAt = (clientX: number, clientY: number) => {
+    const pt = getCanvasPoint(clientX, clientY);
+    if (!pt) return;
+    lastDrawPosRef.current = pt;
     setIsDrawing(true);
   };
 
-  const draw = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const drawTo = (clientX: number, clientY: number) => {
     if (!isDrawing) return;
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    const ctx = canvas?.getContext("2d");
+    const pt = getCanvasPoint(clientX, clientY);
+    if (!canvas || !ctx || !pt) return;
 
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
+    const from = lastDrawPosRef.current ?? pt;
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
     ctx.strokeStyle = tool === "eraser" ? "#0f1219" : penColor;
     ctx.lineWidth = tool === "eraser" ? 20 : brushSize;
     ctx.lineCap = "round";
-    ctx.lineTo(x, y);
+    ctx.lineTo(pt.x, pt.y);
     ctx.stroke();
 
-    // Broadcast stroke
-    supabase.channel(`tutoring-room-${roomId}`).send({
+    lastDrawPosRef.current = pt;
+
+    channelRef.current?.send({
       type: "broadcast",
       event: "whiteboard_draw",
-      payload: { x, y, color: penColor, size: brushSize, tool },
+      payload: {
+        fromX: from.x,
+        fromY: from.y,
+        toX: pt.x,
+        toY: pt.y,
+        color: penColor,
+        size: brushSize,
+        tool,
+      },
     });
+  };
+
+  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    startDrawingAt(e.clientX, e.clientY);
+  };
+
+  const draw = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    drawTo(e.clientX, e.clientY);
   };
 
   const stopDrawing = () => {
     setIsDrawing(false);
+    lastDrawPosRef.current = null;
   };
 
   const drawRemoteStroke = (payload: any) => {
@@ -522,10 +654,17 @@ export default function TutoringRoom() {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    const fromX = payload.fromX ?? payload.x;
+    const fromY = payload.fromY ?? payload.y;
+    const toX = payload.toX ?? payload.x;
+    const toY = payload.toY ?? payload.y;
+
+    ctx.beginPath();
+    ctx.moveTo(fromX, fromY);
     ctx.strokeStyle = payload.tool === "eraser" ? "#0f1219" : payload.color;
     ctx.lineWidth = payload.tool === "eraser" ? 20 : payload.size;
     ctx.lineCap = "round";
-    ctx.lineTo(payload.x, payload.y);
+    ctx.lineTo(toX, toY);
     ctx.stroke();
   };
 
@@ -539,7 +678,7 @@ export default function TutoringRoom() {
 
   const handleClearWhiteboard = async () => {
     clearCanvasLocal();
-    await supabase.channel(`tutoring-room-${roomId}`).send({
+    await channelRef.current?.send({
       type: "broadcast",
       event: "whiteboard_clear",
       payload: {},
@@ -749,41 +888,15 @@ export default function TutoringRoom() {
                   onMouseLeave={stopDrawing}
                   onTouchStart={(e) => {
                     e.preventDefault();
-                    const canvas = canvasRef.current;
-                    if (!canvas) return;
-                    const ctx = canvas.getContext("2d");
-                    if (!ctx) return;
-                    const rect = canvas.getBoundingClientRect();
                     const touch = e.touches[0];
-                    const x = (touch.clientX - rect.left) * (canvas.width / rect.width);
-                    const y = (touch.clientY - rect.top) * (canvas.height / rect.height);
-                    ctx.beginPath();
-                    ctx.moveTo(x, y);
-                    setIsDrawing(true);
+                    if (touch) startDrawingAt(touch.clientX, touch.clientY);
                   }}
                   onTouchMove={(e) => {
                     e.preventDefault();
-                    if (!isDrawing) return;
-                    const canvas = canvasRef.current;
-                    if (!canvas) return;
-                    const ctx = canvas.getContext("2d");
-                    if (!ctx) return;
-                    const rect = canvas.getBoundingClientRect();
                     const touch = e.touches[0];
-                    const x = (touch.clientX - rect.left) * (canvas.width / rect.width);
-                    const y = (touch.clientY - rect.top) * (canvas.height / rect.height);
-                    ctx.strokeStyle = tool === "eraser" ? "#0f1219" : penColor;
-                    ctx.lineWidth = tool === "eraser" ? 20 : brushSize;
-                    ctx.lineCap = "round";
-                    ctx.lineTo(x, y);
-                    ctx.stroke();
-                    supabase.channel(`tutoring-room-${roomId}`).send({
-                      type: "broadcast",
-                      event: "whiteboard_draw",
-                      payload: { x, y, color: penColor, size: brushSize, tool },
-                    });
+                    if (touch) drawTo(touch.clientX, touch.clientY);
                   }}
-                  onTouchEnd={() => setIsDrawing(false)}
+                  onTouchEnd={stopDrawing}
                   style={{ touchAction: "none" }}
                   className="w-full h-full object-contain"
                 />
@@ -800,9 +913,9 @@ export default function TutoringRoom() {
                 autoPlay
                 playsInline
                 muted
-                className={`w-full h-full object-cover ${isVideoOff ? "hidden" : "block"}`}
+                className={`w-full h-full object-cover ${isVideoOff && !isScreenSharing ? "hidden" : "block"}`}
               />
-              {isVideoOff && (
+              {isVideoOff && !isScreenSharing && (
                 <div className="text-center text-xs text-muted-foreground">
                   <VideoOff className="w-6 h-6 mx-auto mb-1 text-muted-foreground/60" />
                   Camera Off

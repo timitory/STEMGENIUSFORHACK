@@ -31,6 +31,11 @@ export default function Auth() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [isLoading, setIsLoading] = useState(false);
+  const rawReturnUrl = searchParams.get('returnUrl');
+  const safeReturnUrl =
+    rawReturnUrl && rawReturnUrl.startsWith('/') && !rawReturnUrl.startsWith('//')
+      ? rawReturnUrl
+      : '/dashboard';
   const [showEmailConfirmation, setShowEmailConfirmation] = useState(false);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [resetEmail, setResetEmail] = useState("");
@@ -92,7 +97,7 @@ export default function Auth() {
         }
 
         toast.success("Successfully signed in!");
-        navigate('/dashboard', { replace: true });
+        navigate(safeReturnUrl, { replace: true });
       }
     };
 
@@ -101,7 +106,7 @@ export default function Auth() {
     // Listen for auth state changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (event === 'SIGNED_IN' && session) {
-        navigate('/dashboard', { replace: true });
+        navigate(safeReturnUrl, { replace: true });
       }
     });
 

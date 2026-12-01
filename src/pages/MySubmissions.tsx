@@ -5,7 +5,7 @@ import { Header } from "@/components/dashboard/Header";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { ArrowLeft, FileText, Upload, Clock, Loader2, AlertCircle } from "lucide-react";
+import { ArrowLeft, FileText, Upload, Clock, Loader2, AlertCircle, FolderOpen } from "lucide-react";
 
 interface Submission {
   id: string;
@@ -105,13 +105,23 @@ export default function MySubmissions() {
               Track the status of your past question contributions.
             </p>
           </div>
-          <Button
-            onClick={() => navigate("/past-questions/submit")}
-            className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs gap-1.5"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Submit New
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={() => navigate("/my-collections")}
+              className="border-border/60 text-xs gap-1.5"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              My Collections
+            </Button>
+            <Button
+              onClick={() => navigate("/past-questions/submit")}
+              className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs gap-1.5"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Submit New
+            </Button>
+          </div>
         </div>
 
         {/* Content */}

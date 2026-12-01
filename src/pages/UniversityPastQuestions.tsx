@@ -742,14 +742,27 @@ function CollectionCard({
           )}
         </div>
 
-        {/* Title */}
-        <div>
-          <h3 className="font-bold text-sm text-foreground leading-snug line-clamp-2 group-hover:text-primary/90 transition-colors">
-            {collection.title}
-          </h3>
-          <div className="flex items-center gap-1.5 mt-1.5 text-xs text-muted-foreground">
-            <Shield className="w-3 h-3 text-amber-400 shrink-0" />
-            <span>Compiled by <strong className="text-foreground">{collection.compiler_name}</strong></span>
+        {/* Cover + Title */}
+        <div className="flex items-start gap-3">
+          {collection.cover_image_url ? (
+            <img
+              src={collection.cover_image_url}
+              alt={collection.title}
+              className="w-14 h-20 object-cover rounded-lg border border-border/60 shrink-0 shadow-sm"
+            />
+          ) : (
+            <div className="w-14 h-20 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
+              <BookOpen className="w-5 h-5 text-primary/70" />
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <h3 className="font-bold text-sm text-foreground leading-snug line-clamp-2 group-hover:text-primary/90 transition-colors">
+              {collection.title}
+            </h3>
+            <div className="flex items-center gap-1.5 mt-1.5 text-xs text-muted-foreground">
+              <Shield className="w-3 h-3 text-amber-400 shrink-0" />
+              <span className="truncate">Compiled by <strong className="text-foreground">{collection.compiler_name}</strong></span>
+            </div>
           </div>
         </div>
 

@@ -65,6 +65,8 @@ export default function SubmitPastQuestions() {
   const [questionFile, setQuestionFile] = useState<File | null>(null);
   const [answersFile, setAnswersFile] = useState<File | null>(null);
   const [markingSchemeFile, setMarkingSchemeFile] = useState<File | null>(null);
+  const [coverImageFile, setCoverImageFile] = useState<File | null>(null);
+  const [coverImagePreview, setCoverImagePreview] = useState<string | null>(null);
 
   // AI Generation States
   const [isGeneratingAnswers, setIsGeneratingAnswers] = useState(false);
@@ -207,6 +209,17 @@ Include:
     return storagePath;
   };
 
+  const uploadCoverImage = async (file: File): Promise<{ url: string; path: string }> => {
+    const ext = file.name.split(".").pop()?.toLowerCase() || "jpg";
+    const storagePath = `${user.id}/library-covers/${crypto.randomUUID()}.${ext}`;
+    const { error } = await supabase.storage
+      .from("book-covers")
+      .upload(storagePath, file, { contentType: file.type, upsert: false });
+    if (error) throw error;
+    const { data } = supabase.storage.from("book-covers").getPublicUrl(storagePath);
+    return { url: data.publicUrl, path: storagePath };
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
@@ -249,6 +262,21 @@ Include:
         uploadedPaths.push(markingSchemeDocPath);
       }
 
+      // 3b. Upload Cover Image (Optional)
+      let coverImageUrl: string | null = null;
+      let coverImagePath: string | null = null;
+      if (coverImageFile) {
+        try {
+          setUploadProgress("Uploading Book Cover Image...");
+          const coverRes = await uploadCoverImage(coverImageFile);
+          coverImageUrl = coverRes.url;
+          coverImagePath = coverRes.path;
+        } catch (coverErr: any) {
+          console.warn("Cover image upload failed (continuing without cover):", coverErr);
+          toast.warning("Book cover image could not be uploaded; continuing without cover.");
+        }
+      }
+
       // 4. Insert submission record
       setUploadProgress("Finalising submission...");
       const { error: insertError } = await (supabase as any).from("user_submitted_collections").insert({
@@ -270,6 +298,9 @@ Include:
         document_url: questionDocPath,
         answers_document_url: answersDocPath,
         marking_scheme_document_url: markingSchemeDocPath,
+        cover_image_url: coverImageUrl,
+        cover_image_path: coverImagePath,
+        library_category: submissionCategory === "national" ? "national" : "university",
         ai_generated_answers: aiAnswers.trim() || null,
         ai_generated_marking_scheme: aiScheme.trim() || null,
         status: "pending",
@@ -279,6 +310,9 @@ Include:
         // Rollback uploaded files
         if (uploadedPaths.length > 0) {
           await supabase.storage.from("past-question-pdfs").remove(uploadedPaths);
+        }
+        if (coverImagePath) {
+          await supabase.storage.from("book-covers").remove([coverImagePath]);
         }
         throw new Error(insertError.message);
       }
@@ -368,6 +402,9 @@ Include:
                   setCollectionTitle(""); setCompilerName(""); setDescription("");
                   setHasAnswers(false); setHasMarkingScheme(false);
                   setQuestionFile(null); setAnswersFile(null); setMarkingSchemeFile(null);
+                  setCoverImageFile(null);
+                  if (coverImagePreview) URL.revokeObjectURL(coverImagePreview);
+                  setCoverImagePreview(null);
                   setAiAnswers(""); setAiScheme("");
                 }}
                 className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs"
@@ -631,6 +668,89 @@ Include:
                     ))}
                   </div>
                 </div>
+            </Card>
+
+            {/* Section: Book Cover Image (Optional) */}
+            <Card className="p-6 glass-card border-border/60 space-y-4">
+              <h3 className="font-bold text-sm text-foreground border-b border-border/40 pb-2">
+                Book Cover Image (Optional)
+              </h3>
+              <div className="flex flex-col sm:flex-row items-start gap-4">
+                {coverImagePreview ? (
+                  <div className="relative shrink-0">
+                    <img
+                      src={coverImagePreview}
+                      alt="Book cover preview"
+                      className="w-24 h-32 object-cover rounded-xl border border-border/60 shadow-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (coverImagePreview) URL.revokeObjectURL(coverImagePreview);
+                        setCoverImageFile(null);
+                        setCoverImagePreview(null);
+                      }}
+                      className="absolute -top-2 -right-2 bg-destructive text-destructive-foreground rounded-full w-5 h-5 flex items-center justify-center text-xs font-bold shadow"
+                      title="Remove cover image"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ) : (
+                  <div className="w-24 h-32 rounded-xl border-2 border-dashed border-border/60 flex items-center justify-center bg-secondary/20 shrink-0">
+                    <BookOpen className="w-6 h-6 text-muted-foreground/60" />
+                  </div>
+                )}
+                <div className="flex-1 space-y-2">
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    Upload an optional portrait-oriented book cover image for your compilation. Supported formats: JPG, PNG, WebP (max 5 MB).
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer bg-secondary/40 hover:bg-secondary/60 px-3 py-2 rounded-lg text-xs font-semibold text-foreground transition-colors border border-border/50">
+                      <Upload className="w-3.5 h-3.5" />
+                      {coverImageFile ? "Replace Cover Image" : "Select Cover Image"}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          if (!["image/jpeg", "image/png", "image/webp"].includes(f.type)) {
+                            toast.error("Please select a JPG, PNG, or WebP image.");
+                            return;
+                          }
+                          if (f.size > 5 * 1024 * 1024) {
+                            toast.error("Cover image must be under 5 MB.");
+                            return;
+                          }
+                          if (coverImagePreview) URL.revokeObjectURL(coverImagePreview);
+                          setCoverImageFile(f);
+                          setCoverImagePreview(URL.createObjectURL(f));
+                        }}
+                      />
+                    </label>
+                    {coverImageFile && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          if (coverImagePreview) URL.revokeObjectURL(coverImagePreview);
+                          setCoverImageFile(null);
+                          setCoverImagePreview(null);
+                        }}
+                        className="text-xs text-destructive hover:text-destructive"
+                      >
+                        Remove
+                      </Button>
+                    )}
+                  </div>
+                  {coverImageFile && (
+                    <p className="text-xs text-emerald-500">Selected: {coverImageFile.name}</p>
+                  )}
+                </div>
+              </div>
             </Card>
 
             {/* Section: Collection Info */}

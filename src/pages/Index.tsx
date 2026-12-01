@@ -140,7 +140,7 @@ export default function Index() {
   const features = [
     { title: "Past Questions Hub", description: "JAMB, WAEC, NECO & University CBT exam preparation", icon: <GraduationCap className="w-5 h-5" />, badge: "Exams", path: "/past-questions", color: "from-primary/25 to-accent/10" },
     { title: "Tutor Marketplace", description: "Book 1-on-1 and group lessons with verified Nigerian educators", icon: <Users className="w-5 h-5" />, badge: "Live Tutors", path: "/tutors", color: "from-accent/25 to-primary/10" },
-    { title: "Live Virtual Classes", description: "Zoom-powered interactive webinars, live Q&A & recorded masterclasses", icon: <Radio className="w-5 h-5" />, badge: "Zoom Powered", path: "/virtual-classes", color: "from-destructive/25 to-primary/10" },
+    { title: "Live Virtual Classes", description: "Interactive 1,000+ seat webinars, live Q&A & recorded masterclasses", icon: <Radio className="w-5 h-5" />, badge: "Webinars", path: "/virtual-classes", color: "from-destructive/25 to-primary/10" },
     { title: "STEM Genius AI Chat", description: "Persistent conversational tutor powered by Google Gemini AI", icon: <Brain className="w-5 h-5" />, badge: "Gemini AI", path: "/ai-chat", color: "from-primary/30 to-accent/15" },
     { title: "AI Homework Helper", description: "Snap photos and get step-by-step solutions in any language", icon: <Brain className="w-5 h-5" />, badge: "AI Powered", path: "/ai-homework-helper", color: "from-primary/20 to-primary/5" },
     { title: "Voice STEM Tutor", description: "Ask questions and get voice explanations", icon: <Mic className="w-5 h-5" />, badge: "Voice AI", path: "/voice-stem-tutor", color: "from-chart-3/20 to-chart-3/5" },

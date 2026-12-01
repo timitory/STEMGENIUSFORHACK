@@ -44,6 +44,7 @@ import PastQuestionResults from "./pages/PastQuestionResults";
 import UniversityPastQuestions from "./pages/UniversityPastQuestions";
 import SubmitPastQuestions from "./pages/SubmitPastQuestions";
 import MySubmissions from "./pages/MySubmissions";
+import PublisherCollections from "./pages/PublisherCollections";
 import TutorMarketplace from "./pages/TutorMarketplace";
 import TutorProfileView from "./pages/TutorProfileView";
 import TutoringRoom from "./pages/TutoringRoom";
@@ -96,6 +97,7 @@ const App = () => (
           <Route path="/marketplace/book/:bookId" element={<BookReader />} />
           <Route path="/my-orders" element={<MyOrders />} />
           <Route path="/stem-reels" element={<STEMReels />} />
+          <Route path="/reels/:reelId" element={<STEMReels />} />
           <Route path="/live/:roomId" element={<LiveStream />} />
           <Route path="/profile/:userId" element={<UserProfile />} />
           <Route path="/my-profile" element={<MyProfile />} />
@@ -104,6 +106,7 @@ const App = () => (
           <Route path="/notifications" element={<Notifications />} />
           <Route path="/cart" element={<Cart />} />
           <Route path="/career-opportunities" element={<CareerOpportunities />} />
+          <Route path="/opportunities/:opportunityId" element={<CareerOpportunities />} />
           <Route path="/admin" element={<AdminPortal />} />
           {/* Live Quiz Routes */}
           <Route path="/live-quiz" element={<LiveQuizHub />} />
@@ -117,6 +120,9 @@ const App = () => (
           <Route path="/past-questions/university" element={<UniversityPastQuestions />} />
           <Route path="/past-questions/submit" element={<SubmitPastQuestions />} />
           <Route path="/past-questions/my-submissions" element={<MySubmissions />} />
+          <Route path="/my-collections" element={<PublisherCollections />} />
+          <Route path="/collections/:collectionId" element={<PublisherCollections />} />
+          <Route path="/publisher/:publisherId/collections" element={<PublisherCollections />} />
           <Route path="/past-questions/practice" element={<PastQuestionPlayer />} />
           <Route path="/past-questions/results/:sessionId" element={<PastQuestionResults />} />
           {/* Tutor Discovery & Online Tutoring Marketplace */}

@@ -9,14 +9,19 @@ export const FeaturePreviewAuthModal: React.FC = () => {
   const navigate = useNavigate();
   const { showAuthModal, authModalMessage, closeAuthModal } = useFeaturePreview();
 
+  const getReturnParam = () => {
+    const current = window.location.pathname + window.location.search;
+    return current && current !== "/auth" ? `&returnUrl=${encodeURIComponent(current)}` : "";
+  };
+
   const handleLogin = () => {
     closeAuthModal();
-    navigate("/auth?mode=login");
+    navigate(`/auth?mode=login${getReturnParam()}`);
   };
 
   const handleSignup = () => {
     closeAuthModal();
-    navigate("/auth?mode=signup");
+    navigate(`/auth?mode=signup${getReturnParam()}`);
   };
 
   return (
