@@ -8,6 +8,13 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Dialog,
   DialogContent,
   DialogHeader,
@@ -19,13 +26,17 @@ import {
   Video, VideoOff, Mic, MicOff, Share2, Hand, MessageSquare,
   HelpCircle, Users, LogOut, Radio, ThumbsUp, Send, CheckCircle2,
   AlertCircle, Sparkles, Loader2, Volume2, Maximize2, ShieldCheck,
-  Disc, Info, ChevronRight, X, Lock, KeyRound, FileUp, Download, Square, ScreenShare
+  Disc, Info, ChevronRight, X, Lock, KeyRound, FileUp, Download, Square, ScreenShare,
+  Clock, RefreshCw, Image as ImageIcon, PlusCircle, Wifi, MoreVertical
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   createPeerConnection,
   createMeetingRecordingStream,
   fetchIceServers,
+  captureScreenShareStream,
+  isScreenShareSupported,
+  syncPeerSendersAndRenegotiate,
   type IceServerConfig,
   type ConnectionDiagnostics,
 } from "@/lib/webrtcService";
@@ -38,12 +49,25 @@ import {
   answerClassQA,
   toggleRaiseHand,
   fetchHandRaises,
+  fetchUserHandRaiseStatus,
   approveHandRaise,
   removeHandRaise,
   updateClassStatus,
+  extendVirtualClassSession,
+  updateVirtualClassMediaPermissions,
   endClassAndGenerateRecording,
   submitPreJoinAnswer,
 } from "@/lib/virtualClassService";
+import {
+  syncServerTimeOffset,
+  computeSessionCountdown,
+  formatCountdownDuration,
+  type SessionCountdownState,
+} from "@/lib/classroomTiming";
+import {
+  SharedContentLightbox,
+  type SharedLightboxContent,
+} from "@/components/classroom/SharedContentLightbox";
 import { VirtualClass, ClassQAItem, ClassHandRaise } from "@/types/virtualClasses";
 
 interface ChatMessage {
@@ -53,6 +77,13 @@ interface ChatMessage {
   text: string;
   time: string;
   isHost?: boolean;
+  imageUrl?: string;
+  imageName?: string;
+}
+
+function isImageResourceUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  return /\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(url);
 }
 
 /**
@@ -62,7 +93,7 @@ function streamHasLiveVideo(stream: MediaStream | null | undefined): boolean {
   if (!stream) return false;
   return stream
     .getVideoTracks()
-    .some((t) => t.enabled && t.readyState === "live" && !t.muted);
+    .some((t) => t.enabled && t.readyState === "live");
 }
 
 /**
@@ -71,8 +102,14 @@ function streamHasLiveVideo(stream: MediaStream | null | undefined): boolean {
  */
 function RemotePeerTile({
   peer,
+  isSpeaking,
+  onEnlarge,
+  compact = false,
 }: {
-  peer: { userId: string; name: string; stream: MediaStream; isHost?: boolean; hasVideo?: boolean };
+  peer: { userId: string; name: string; stream: MediaStream; isHost?: boolean; hasVideo?: boolean; isScreenSharing?: boolean };
+  isSpeaking?: boolean;
+  onEnlarge?: () => void;
+  compact?: boolean;
 }) {
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const [, setTrackVersion] = useState(0);
@@ -111,7 +148,13 @@ function RemotePeerTile({
   }, [hasVideo, peer.stream]);
 
   return (
-    <div className="relative w-40 h-28 bg-slate-900 rounded-xl border border-border/60 overflow-hidden shadow-lg shrink-0">
+    <div
+      className={`relative bg-slate-900 rounded-xl border overflow-hidden shadow-lg shrink-0 group ${
+        compact ? "w-28 h-20" : "w-40 h-28"
+      } ${
+        isSpeaking ? "border-emerald-400 ring-2 ring-emerald-400/60" : "border-border/60"
+      }`}
+    >
       {hasVideo ? (
         <video
           ref={videoElRef}
@@ -127,9 +170,22 @@ function RemotePeerTile({
           </div>
         </div>
       )}
-      <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[9px] text-white truncate max-w-[90%]">
-        {peer.name}
-        {peer.isHost && " (Host)"}
+      {hasVideo && onEnlarge && (
+        <button
+          type="button"
+          onClick={onEnlarge}
+          title="Enlarge stream"
+          className="absolute top-1.5 right-1.5 p-1 rounded-md bg-black/70 text-white hover:bg-primary transition-opacity opacity-90 sm:opacity-0 sm:group-hover:opacity-100"
+        >
+          <Maximize2 className="w-3 h-3" />
+        </button>
+      )}
+      <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[9px] text-white truncate max-w-[90%] flex items-center gap-1">
+        {isSpeaking && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />}
+        <span className="truncate">
+          {peer.name}
+          {peer.isHost && " (Host)"}
+        </span>
       </div>
     </div>
   );
@@ -142,10 +198,21 @@ function RemotePeerAudio({ stream }: { stream: MediaStream }) {
   const audioElRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
-    if (audioElRef.current && audioElRef.current.srcObject !== stream) {
-      audioElRef.current.srcObject = stream;
-      audioElRef.current.play().catch(() => {});
+    const el = audioElRef.current;
+    if (!el) return;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
     }
+    el.play().catch(() => {});
+
+    const onAddTrack = () => {
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      el.play().catch(() => {});
+    };
+    stream.addEventListener("addtrack", onAddTrack);
+    return () => stream.removeEventListener("addtrack", onAddTrack);
   }, [stream]);
 
   return <audio ref={audioElRef} autoPlay playsInline />;
@@ -158,10 +225,30 @@ function StageRemoteVideo({ stream }: { stream: MediaStream }) {
   const elRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
-    if (elRef.current && elRef.current.srcObject !== stream) {
-      elRef.current.srcObject = stream;
-      elRef.current.play().catch(() => {});
-    }
+    const el = elRef.current;
+    if (!el) return;
+    const ensurePlay = () => {
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      el.play().catch(() => {});
+    };
+    ensurePlay();
+
+    const attachTrackListeners = (t: MediaStreamTrack) => {
+      t.addEventListener("unmute", ensurePlay);
+    };
+    stream.getTracks().forEach(attachTrackListeners);
+
+    const onAddTrack = (ev: MediaStreamTrackEvent) => {
+      if (ev.track) attachTrackListeners(ev.track);
+      ensurePlay();
+    };
+    stream.addEventListener("addtrack", onAddTrack);
+    return () => {
+      stream.removeEventListener("addtrack", onAddTrack);
+      stream.getTracks().forEach((t) => t.removeEventListener("unmute", ensurePlay));
+    };
   }, [stream]);
 
   return (
@@ -212,6 +299,36 @@ export default function VirtualClassroomRoom() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
 
+  // Shared content zoom/enlarge lightbox
+  const [lightboxContent, setLightboxContent] = useState<SharedLightboxContent | null>(null);
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [classInfoOpen, setClassInfoOpen] = useState(false);
+  const [isUploadingChatImage, setIsUploadingChatImage] = useState(false);
+  const chatImageInputRef = useRef<HTMLInputElement>(null);
+
+  // Authoritative server-synced classroom countdown
+  const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
+  const [countdown, setCountdown] = useState<SessionCountdownState | null>(null);
+  const [isExtendingSession, setIsExtendingSession] = useState(false);
+  const autoCompletionTriggeredRef = useRef(false);
+
+  // Host-managed participant media permissions
+  const [allowParticipantScreenShare, setAllowParticipantScreenShare] = useState(true);
+  const [mutedParticipantIds, setMutedParticipantIds] = useState<string[]>([]);
+  const [blockedScreenShareIds, setBlockedScreenShareIds] = useState<string[]>([]);
+
+  // Live speaking detection & Presence roster
+  const [speakingUserIds, setSpeakingUserIds] = useState<Set<string>>(new Set());
+  const [peerConnectionStates, setPeerConnectionStates] = useState<Map<string, RTCPeerConnectionState>>(new Map());
+  const [presenceParticipants, setPresenceParticipants] = useState<Array<{
+    userId: string;
+    name: string;
+    isHost: boolean;
+    micActive: boolean;
+    videoActive: boolean;
+    isScreenSharing: boolean;
+  }>>([]);
+
   // WebRTC Mesh Peer Connections & Remote Streams
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
@@ -226,6 +343,7 @@ export default function VirtualClassroomRoom() {
     canSpeak?: boolean;
     isScreenSharing?: boolean;
     hasVideo?: boolean;
+    hasAudio?: boolean;
   }>>([]);
   const [activeScreenSharer, setActiveScreenSharer] = useState<{ userId: string; name: string } | null>(null);
   const channelRef = useRef<any>(null);
@@ -233,6 +351,11 @@ export default function VirtualClassroomRoom() {
   const canSpeakRef = useRef<boolean>(false);
   const isHostRef = useRef<boolean>(false);
   const peakParticipantsRef = useRef<number>(0);
+  const mediaStateRef = useRef<{ micActive: boolean; videoActive: boolean; isScreenSharing: boolean }>({
+    micActive: false,
+    videoActive: false,
+    isScreenSharing: false,
+  });
 
   useEffect(() => {
     profileNameRef.current = profile?.name || "Participant";
@@ -245,6 +368,21 @@ export default function VirtualClassroomRoom() {
   useEffect(() => {
     isHostRef.current = isHost;
   }, [isHost]);
+
+  useEffect(() => {
+    mediaStateRef.current = { micActive, videoActive, isScreenSharing };
+    if (channelRef.current && user?.id) {
+      channelRef.current.track({
+        userId: user.id,
+        name: profileNameRef.current,
+        isHost: isHostRef.current,
+        micActive,
+        videoActive,
+        isScreenSharing,
+        joinedAt: new Date().toISOString(),
+      }).catch(() => {});
+    }
+  }, [micActive, videoActive, isScreenSharing, user?.id]);
 
   useEffect(() => {
     if (virtualClass?.peak_participants) {
@@ -267,7 +405,7 @@ export default function VirtualClassroomRoom() {
   const [handRaises, setHandRaises] = useState<ClassHandRaise[]>([]);
 
   // Active side panel
-  const [activeTab, setActiveTab] = useState<"chat" | "qa" | "queue">("chat");
+  const [activeTab, setActiveTab] = useState<"chat" | "qa" | "participants" | "queue">("chat");
 
   // Load session & room
   useEffect(() => {
@@ -305,10 +443,12 @@ export default function VirtualClassroomRoom() {
     if (!roomId) return;
     try {
       setLoading(true);
-      const [userProfile, cls] = await Promise.all([
+      const [offset, userProfile, cls] = await Promise.all([
+        syncServerTimeOffset(),
         supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
         fetchClassByRoomId(roomId, userId),
       ]);
+      setServerOffsetMs(offset);
 
       if (userProfile.data) setProfile(userProfile.data);
 
@@ -319,10 +459,34 @@ export default function VirtualClassroomRoom() {
       }
 
       setVirtualClass(cls);
+      setAllowParticipantScreenShare(cls.allow_participant_screen_share !== false);
+      setMutedParticipantIds(cls.muted_participant_ids || []);
+      setBlockedScreenShareIds(cls.blocked_screen_share_ids || []);
 
       // Check if user is host or co-host
       const isUserHost = cls.host_id === userId || cls.co_host_ids?.includes(userId);
       setIsHost(isUserHost);
+
+      // Restore attendee hand-raise / speaking approval state across refreshes
+      if (!isUserHost) {
+        const myRaise = await fetchUserHandRaiseStatus(cls.id, userId);
+        if (myRaise) {
+          setHandRaised(true);
+          setCanSpeak(Boolean(myRaise.is_approved));
+        }
+      }
+
+      // Compute initial persistent countdown state immediately
+      setCountdown(
+        computeSessionCountdown({
+          scheduledStart: cls.scheduled_start,
+          scheduledEnd: cls.scheduled_end,
+          durationMinutes: cls.duration_minutes,
+          status: cls.status,
+          endedAt: cls.actual_ended_at,
+          serverOffsetMs: offset,
+        })
+      );
 
       // Passcode validation
       if (cls.passcode && !isUserHost) {
@@ -372,7 +536,7 @@ export default function VirtualClassroomRoom() {
         {
           id: "welcome-1",
           senderName: "System",
-          text: `Welcome to "${cls.title}". This webinar is configured for high-concurrency broadcast. Microphones are muted for attendees by default. Use "Raise Hand" or "Q&A" to interact with the host.`,
+          text: `Welcome to "${cls.title}". Participants and hosts can use their microphone, camera, and screen share, or raise a hand and post in Q&A.`,
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         },
         {
@@ -409,7 +573,7 @@ export default function VirtualClassroomRoom() {
     }
   };
 
-  // Helper: sync current active audio/video/screen tracks to all peer connections & renegotiate if new senders were added
+  // Helper: sync current active audio/video/screen tracks to all peer connections & renegotiate (including recvonly -> sendrecv upgrades)
   const syncLocalTracksToPeers = async (
     overrideScreenSharing?: boolean
   ) => {
@@ -424,56 +588,34 @@ export default function VirtualClassroomRoom() {
     const activeAudioStream = localStreamRef.current;
 
     for (const [remoteUserId, pc] of peerConnectionsRef.current.entries()) {
-      if (pc.connectionState === "closed") continue;
-      let needsRenegotiation = false;
-
-      // Sync video sender
-      const videoSender = pc
-        .getSenders()
-        .find((s) => s.track?.kind === "video" || (!s.track && pc.getTransceivers().some((t) => t.sender === s && t.receiver.track.kind === "video")));
-      if (videoSender) {
-        await videoSender.replaceTrack(activeVideoTrack).catch((err) => {
-          console.warn(`[Webinar] replaceTrack(video) failed for ${remoteUserId}:`, err);
-        });
-      } else if (activeVideoTrack && activeVideoStream) {
-        pc.addTrack(activeVideoTrack, activeVideoStream);
-        needsRenegotiation = true;
-      }
-
-      // Sync audio sender
-      const audioSender = pc
-        .getSenders()
-        .find((s) => s.track?.kind === "audio" || (!s.track && pc.getTransceivers().some((t) => t.sender === s && t.receiver.track.kind === "audio")));
-      if (audioSender) {
-        await audioSender.replaceTrack(activeAudioTrack).catch((err) => {
-          console.warn(`[Webinar] replaceTrack(audio) failed for ${remoteUserId}:`, err);
-        });
-      } else if (activeAudioTrack && activeAudioStream) {
-        pc.addTrack(activeAudioTrack, activeAudioStream);
-        needsRenegotiation = true;
-      }
-
-      if (needsRenegotiation && pc.signalingState === "stable" && user && channelRef.current) {
-        try {
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          channelRef.current.send({
-            type: "broadcast",
-            event: "webrtc_offer",
-            payload: {
-              fromUserId: user.id,
-              toUserId: remoteUserId,
-              name: profileNameRef.current,
-              sdp: offer,
-            },
-          });
-        } catch (err) {
-          console.warn(`[Webinar] Renegotiation offer failed for ${remoteUserId}:`, err);
-        }
-      }
+      await syncPeerSendersAndRenegotiate(pc, {
+        videoTrack: activeVideoTrack,
+        videoStream: activeVideoStream,
+        audioTrack: activeAudioTrack,
+        audioStream: activeAudioStream,
+        onRenegotiate: async () => {
+          if (!user || !channelRef.current) return;
+          try {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            channelRef.current.send({
+              type: "broadcast",
+              event: "webrtc_offer",
+              payload: {
+                fromUserId: user.id,
+                toUserId: remoteUserId,
+                name: profileNameRef.current,
+                sdp: offer,
+              },
+            });
+          } catch (err) {
+            console.warn(`[Webinar] Renegotiation offer failed for ${remoteUserId}:`, err);
+          }
+        },
+      });
     }
 
-    // Notify peers so remote tiles refresh immediately on mute/unmute/camera toggle
+    // Notify peers so remote tiles refresh immediately on mute/unmute/camera/screen toggle
     if (user && channelRef.current) {
       channelRef.current.send({
         type: "broadcast",
@@ -481,10 +623,156 @@ export default function VirtualClassroomRoom() {
         payload: {
           userId: user.id,
           hasVideo: Boolean(activeVideoTrack && activeVideoTrack.enabled && activeVideoTrack.readyState === "live"),
+          hasAudio: Boolean(activeAudioTrack && activeAudioTrack.enabled && activeAudioTrack.readyState === "live"),
+          isScreenSharing: sharingNow,
         },
       });
     }
   };
+
+  // Authoritative persistent countdown timer (never resets on refresh or reconnect)
+  useEffect(() => {
+    if (!virtualClass) return;
+
+    const recalc = () => {
+      const next = computeSessionCountdown({
+        scheduledStart: virtualClass.scheduled_start,
+        scheduledEnd: virtualClass.scheduled_end,
+        durationMinutes: virtualClass.duration_minutes,
+        status: virtualClass.status,
+        endedAt: virtualClass.actual_ended_at,
+        serverOffsetMs,
+      });
+      setCountdown(next);
+
+      // Automatically execute completion workflow when an active live session hits zero
+      if (
+        next.phase === "ended" &&
+        virtualClass.status === "live" &&
+        isHostRef.current &&
+        !autoCompletionTriggeredRef.current
+      ) {
+        autoCompletionTriggeredRef.current = true;
+        endClassAndGenerateRecording(
+          virtualClass.id,
+          virtualClass.title,
+          recordingSeconds
+        ).then(() => {
+          setVirtualClass((prev) =>
+            prev ? { ...prev, status: "ended", actual_ended_at: new Date().toISOString() } : prev
+          );
+          channelRef.current?.send({
+            type: "broadcast",
+            event: "class_status_changed",
+            payload: { status: "ended" },
+          });
+          toast.info("Scheduled session time ended. Redirecting to summary...");
+          navigate(`/virtual-classes/summary/${virtualClass.room_id}`);
+        }).catch((err) => {
+          console.error("Auto-completion error:", err);
+        });
+      }
+    };
+
+    recalc();
+    const interval = setInterval(recalc, 1000);
+    const onVisibilityOrFocus = () => {
+      syncServerTimeOffset(true)
+        .then((off) => setServerOffsetMs(off))
+        .catch(() => {});
+      recalc();
+    };
+
+    window.addEventListener("focus", onVisibilityOrFocus);
+    window.addEventListener("online", onVisibilityOrFocus);
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+      window.removeEventListener("online", onVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+    };
+  }, [
+    virtualClass?.id,
+    virtualClass?.scheduled_start,
+    virtualClass?.scheduled_end,
+    virtualClass?.duration_minutes,
+    virtualClass?.status,
+    virtualClass?.actual_ended_at,
+    serverOffsetMs,
+    navigate,
+  ]);
+
+  // Live audio level speaking detector across local + remote participants
+  useEffect(() => {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const monitors: Array<{ userId: string; analyser: AnalyserNode; source: MediaStreamAudioSourceNode; data: Uint8Array }> = [];
+    let ctx: AudioContext | null = null;
+
+    const addStreamMonitor = (uid: string, stream: MediaStream | null | undefined) => {
+      if (!ctx || !stream) return;
+      const liveAudio = stream.getAudioTracks().filter((t) => t.readyState === "live" && t.enabled);
+      if (liveAudio.length === 0) return;
+      try {
+        const audioOnly = new MediaStream(liveAudio);
+        const source = ctx.createMediaStreamSource(audioOnly);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        monitors.push({ userId: uid, analyser, source, data: new Uint8Array(analyser.frequencyBinCount) });
+      } catch {
+        // Ignore browser audio-context restrictions
+      }
+    };
+
+    try {
+      ctx = new AudioCtx();
+      if (user?.id && micActive) {
+        addStreamMonitor(user.id, localStreamRef.current);
+      }
+      remotePeers.forEach((p) => {
+        addStreamMonitor(p.userId, p.stream);
+      });
+    } catch {
+      ctx = null;
+    }
+
+    if (monitors.length === 0) {
+      setSpeakingUserIds(new Set());
+      if (ctx) ctx.close().catch(() => {});
+      return;
+    }
+
+    const timer = setInterval(() => {
+      const active = new Set<string>();
+      for (const m of monitors) {
+        m.analyser.getByteFrequencyData(m.data);
+        let sum = 0;
+        for (let i = 0; i < m.data.length; i++) sum += m.data[i];
+        const avg = sum / m.data.length;
+        if (avg > 14) active.add(m.userId);
+      }
+      setSpeakingUserIds((prev) => {
+        if (prev.size === active.size && [...prev].every((id) => active.has(id))) return prev;
+        return active;
+      });
+    }, 250);
+
+    return () => {
+      clearInterval(timer);
+      monitors.forEach((m) => {
+        try {
+          m.source.disconnect();
+        } catch {
+          // ignore
+        }
+      });
+      if (ctx) ctx.close().catch(() => {});
+    };
+  }, [remotePeers, micActive, user?.id]);
 
   // Setup Supabase Realtime channel with Presence and broadcast sync
   useEffect(() => {
@@ -537,20 +825,29 @@ export default function VirtualClassroomRoom() {
             });
             remoteStreamsRef.current.set(remoteUserId, existingStream);
 
-            setRemotePeers((prev) => {
-              const prevPeer = prev.find((p) => p.userId === remoteUserId);
-              const others = prev.filter((p) => p.userId !== remoteUserId);
-              return [
-                ...others,
-                {
-                  userId: remoteUserId,
-                  name: remoteUserName || prevPeer?.name || "Participant",
-                  stream: existingStream,
-                  isHost: hostId === remoteUserId,
-                  hasVideo: streamHasLiveVideo(existingStream),
-                },
-              ];
-            });
+            const refreshRemotePeer = () => {
+              setRemotePeers((prev) => {
+                const prevPeer = prev.find((p) => p.userId === remoteUserId);
+                const others = prev.filter((p) => p.userId !== remoteUserId);
+                return [
+                  ...others,
+                  {
+                    userId: remoteUserId,
+                    name: remoteUserName || prevPeer?.name || "Participant",
+                    stream: existingStream,
+                    isHost: hostId === remoteUserId,
+                    hasVideo: streamHasLiveVideo(existingStream),
+                    hasAudio: existingStream.getAudioTracks().some((t) => t.enabled && t.readyState === "live"),
+                    isScreenSharing: prevPeer?.isScreenSharing,
+                  },
+                ];
+              });
+            };
+
+            track.addEventListener("unmute", refreshRemotePeer);
+            track.addEventListener("mute", refreshRemotePeer);
+            track.addEventListener("ended", refreshRemotePeer);
+            refreshRemotePeer();
           },
           (candidate) => {
             channel.send({
@@ -560,6 +857,11 @@ export default function VirtualClassroomRoom() {
             });
           },
           (state) => {
+            setPeerConnectionStates((prev) => {
+              const next = new Map(prev);
+              next.set(remoteUserId, state);
+              return next;
+            });
             if (state === "disconnected" || state === "failed") {
               console.warn(`[Webinar] Peer ${remoteUserId} connection state: ${state}`);
             }
@@ -678,7 +980,14 @@ export default function VirtualClassroomRoom() {
       .on("broadcast", { event: "media_state_updated" }, ({ payload }) => {
         setRemotePeers((prev) =>
           prev.map((p) =>
-            p.userId === payload.userId ? { ...p, hasVideo: payload.hasVideo } : p
+            p.userId === payload.userId
+              ? {
+                  ...p,
+                  hasVideo: payload.hasVideo ?? p.hasVideo,
+                  hasAudio: payload.hasAudio ?? p.hasAudio,
+                  isScreenSharing: payload.isScreenSharing ?? p.isScreenSharing,
+                }
+              : p
           )
         );
       })
@@ -686,14 +995,136 @@ export default function VirtualClassroomRoom() {
         if (payload.isSharing) {
           setActiveScreenSharer({ userId: payload.userId, name: payload.userName });
         } else {
-          setActiveScreenSharer(null);
+          setActiveScreenSharer((prev) =>
+            prev?.userId === payload.userId ? null : prev
+          );
         }
-      });
+        setRemotePeers((prev) =>
+          prev.map((p) =>
+            p.userId === payload.userId ? { ...p, isScreenSharing: Boolean(payload.isSharing) } : p
+          )
+        );
+      })
+      .on("broadcast", { event: "host_media_control" }, ({ payload }) => {
+        if (!user || payload.targetUserId !== user.id) return;
+        if (payload.action === "mute_mic") {
+          setMutedParticipantIds((prev) => (prev.includes(user.id) ? prev : [...prev, user.id]));
+          if (localStreamRef.current) {
+            localStreamRef.current.getAudioTracks().forEach((t) => {
+              t.enabled = false;
+            });
+          }
+          setMicActive(false);
+          channel.send({
+            type: "broadcast",
+            event: "media_state_updated",
+            payload: { userId: user.id, hasAudio: false },
+          });
+          toast.warning("Your microphone was muted by the host.");
+        } else if (payload.action === "allow_mic") {
+          setMutedParticipantIds((prev) => prev.filter((id) => id !== user.id));
+          toast.success("Host restored your microphone permission.");
+        } else if (payload.action === "revoke_screen") {
+          setBlockedScreenShareIds((prev) => (prev.includes(user.id) ? prev : [...prev, user.id]));
+          if (screenStreamRef.current) {
+            screenStreamRef.current.getTracks().forEach((t) => t.stop());
+            screenStreamRef.current = null;
+            setIsScreenSharing(false);
+            setActiveScreenSharer((prev) => (prev?.userId === user.id ? null : prev));
+            channel.send({
+              type: "broadcast",
+              event: "screen_share_status",
+              payload: { isSharing: false, userId: user.id },
+            });
+          }
+          toast.warning("Host disabled screen sharing for your account.");
+        } else if (payload.action === "allow_screen") {
+          setBlockedScreenShareIds((prev) => prev.filter((id) => id !== user.id));
+          toast.success("Host allowed screen sharing for your account.");
+        }
+      })
+      .on("broadcast", { event: "room_permissions_updated" }, ({ payload }) => {
+        if (typeof payload.allowParticipantScreenShare === "boolean") {
+          setAllowParticipantScreenShare(payload.allowParticipantScreenShare);
+          if (!payload.allowParticipantScreenShare && !isHostRef.current && screenStreamRef.current) {
+            screenStreamRef.current.getTracks().forEach((t) => t.stop());
+            screenStreamRef.current = null;
+            setIsScreenSharing(false);
+            setActiveScreenSharer((prev) => (prev?.userId === user.id ? null : prev));
+            toast.warning("Host restricted screen sharing to host only.");
+          }
+        }
+      })
+      .on("broadcast", { event: "session_extended" }, ({ payload }) => {
+        setVirtualClass((prev) =>
+          prev
+            ? {
+                ...prev,
+                duration_minutes: payload.durationMinutes,
+                scheduled_end: payload.scheduledEnd,
+              }
+            : prev
+        );
+        toast.info(`Host extended the session by ${payload.addedMinutes} minutes.`);
+      })
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "virtual_classes",
+          filter: `id=eq.${classId}`,
+        },
+        (payload) => {
+          const updated = payload.new as Partial<VirtualClass>;
+          setVirtualClass((prev) => (prev ? { ...prev, ...updated } : prev));
+          if (typeof updated.allow_participant_screen_share === "boolean") {
+            setAllowParticipantScreenShare(updated.allow_participant_screen_share);
+          }
+          if (Array.isArray(updated.muted_participant_ids)) {
+            setMutedParticipantIds(updated.muted_participant_ids);
+          }
+          if (Array.isArray(updated.blocked_screen_share_ids)) {
+            setBlockedScreenShareIds(updated.blocked_screen_share_ids);
+          }
+        }
+      );
 
     // Real Presence tracking
     channel
       .on("presence", { event: "sync" }, () => {
-        const state = channel.presenceState();
+        const state = channel.presenceState() as Record<string, any[]>;
+        const roster: Array<{
+          userId: string;
+          name: string;
+          isHost: boolean;
+          micActive: boolean;
+          videoActive: boolean;
+          isScreenSharing: boolean;
+        }> = [];
+        Object.entries(state).forEach(([key, entries]) => {
+          const latest = entries[entries.length - 1] || {};
+          roster.push({
+            userId: latest.userId || key,
+            name: latest.name || "Participant",
+            isHost: Boolean(latest.isHost || latest.userId === hostId),
+            micActive: Boolean(latest.micActive),
+            videoActive: Boolean(latest.videoActive),
+            isScreenSharing: Boolean(latest.isScreenSharing),
+          });
+        });
+        setPresenceParticipants(roster);
+
+        const presenceSharer = roster.find((r) => r.isScreenSharing && r.userId !== user?.id);
+        if (presenceSharer) {
+          setActiveScreenSharer((prev) => prev ?? { userId: presenceSharer.userId, name: presenceSharer.name });
+          setRemotePeers((prev) =>
+            prev.map((p) =>
+              p.userId === presenceSharer.userId ? { ...p, isScreenSharing: true } : p
+            )
+          );
+        }
+
         const activeCount = Object.keys(state).length;
         setAttendeeCount(Math.max(1, activeCount));
         if (isHostRef.current && activeCount > peakParticipantsRef.current) {
@@ -764,6 +1195,11 @@ export default function VirtualClassroomRoom() {
         if (status === "SUBSCRIBED" && user) {
           await channel.track({
             userId: user.id,
+            name: profileNameRef.current,
+            isHost: isHostRef.current,
+            micActive: mediaStateRef.current.micActive,
+            videoActive: mediaStateRef.current.videoActive,
+            isScreenSharing: mediaStateRef.current.isScreenSharing,
             joinedAt: new Date().toISOString(),
           });
           // Announce peer join to trigger WebRTC negotiation
@@ -802,9 +1238,14 @@ export default function VirtualClassroomRoom() {
     chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // Host & Interactive Participant Video & Audio Controls
-  const isInteractive = virtualClass?.meeting_format === "interactive_meeting";
-  const canUseMedia = isHost || canSpeak || isInteractive;
+  // Host & Participant Video, Audio & Screen-Share Permissions
+  const isMicMutedByHost = !isHost && Boolean(user?.id && mutedParticipantIds.includes(user.id));
+  const isScreenShareBlockedForUser =
+    !isHost &&
+    (!allowParticipantScreenShare || Boolean(user?.id && blockedScreenShareIds.includes(user.id)));
+  const canUseMic = isHost || !isMicMutedByHost;
+  const canUseCamera = true; // Participants and hosts can manage their own cameras independently
+  const canShareScreen = isHost || !isScreenShareBlockedForUser;
 
   // Helper: attach / refresh the video element srcObject and call play()
   const attachVideoStream = (stream: MediaStream | null) => {
@@ -830,14 +1271,27 @@ export default function VirtualClassroomRoom() {
     }
   }, [videoActive, isScreenSharing]);
 
+  // Keep Realtime Presence updated when mic/camera/screen state changes so late joiners see active sharers
+  useEffect(() => {
+    if (!channelRef.current || !user?.id) return;
+    channelRef.current
+      .track({
+        userId: user.id,
+        name: profileNameRef.current,
+        isHost: isHostRef.current,
+        micActive,
+        videoActive,
+        isScreenSharing,
+        joinedAt: new Date().toISOString(),
+      })
+      .catch(() => {});
+  }, [micActive, videoActive, isScreenSharing, user?.id]);
+
   const toggleVideo = async () => {
-    if (!canUseMedia) {
-      toast.error("Audience cameras are disabled for this broadcast. Raise Hand to request speaking access.");
-      return;
-    }
+    if (!canUseCamera) return;
 
     if (videoActive) {
-      // Turn camera off: stop video tracks and detach from stream
+      // Turn camera off: stop video tracks and detach from stream without interrupting audio
       if (localStreamRef.current) {
         localStreamRef.current.getVideoTracks().forEach((track) => {
           track.stop();
@@ -861,6 +1315,11 @@ export default function VirtualClassroomRoom() {
           camStream = await navigator.mediaDevices.getUserMedia({ video: true });
         }
         const videoTrack = camStream.getVideoTracks()[0];
+        videoTrack.onended = () => {
+          setVideoActive(false);
+          if (!isScreenSharing) attachVideoStream(null);
+          syncLocalTracksToPeers();
+        };
 
         if (!localStreamRef.current) {
           localStreamRef.current = new MediaStream();
@@ -893,8 +1352,8 @@ export default function VirtualClassroomRoom() {
   };
 
   const toggleMic = async () => {
-    if (!canUseMedia) {
-      toast.error("Microphones are currently muted. Please Raise Hand to speak.");
+    if (!canUseMic) {
+      toast.error("Your microphone has been muted by the host. Raise Hand to request speaking access.");
       return;
     }
 
@@ -909,7 +1368,9 @@ export default function VirtualClassroomRoom() {
       toast.info("Microphone muted");
     } else {
       try {
-        const existingAudioTracks = localStreamRef.current?.getAudioTracks() || [];
+        const existingAudioTracks = (localStreamRef.current?.getAudioTracks() || []).filter(
+          (t) => t.readyState === "live"
+        );
         if (existingAudioTracks.length > 0) {
           existingAudioTracks.forEach((track) => (track.enabled = true));
         } else {
@@ -917,7 +1378,12 @@ export default function VirtualClassroomRoom() {
             audio: { echoCancellation: true, noiseSuppression: true },
           });
           const audioTrack = stream.getAudioTracks()[0];
+          audioTrack.onended = () => {
+            setMicActive(false);
+            syncLocalTracksToPeers();
+          };
           if (localStreamRef.current) {
+            localStreamRef.current.getAudioTracks().forEach((t) => localStreamRef.current!.removeTrack(t));
             localStreamRef.current.addTrack(audioTrack);
           } else {
             localStreamRef.current = new MediaStream([audioTrack]);
@@ -930,6 +1396,8 @@ export default function VirtualClassroomRoom() {
         console.error("Microphone access error:", err);
         if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
           toast.error("Microphone permission denied. Please allow microphone access in browser settings.");
+        } else if (err.name === "NotFoundError" || err.name === "DevicesNotFoundError") {
+          toast.error("No microphone detected on your device.");
         } else {
           toast.error(`Microphone unavailable: ${err.message || "Check device connection"}`);
         }
@@ -938,12 +1406,14 @@ export default function VirtualClassroomRoom() {
   };
 
   const stopScreenSharing = async () => {
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach((t) => t.stop());
-      screenStreamRef.current = null;
-    }
+    if (!screenStreamRef.current) return;
+    screenStreamRef.current.getTracks().forEach((t) => {
+      t.onended = null;
+      t.stop();
+    });
+    screenStreamRef.current = null;
     setIsScreenSharing(false);
-    setActiveScreenSharer(null);
+    setActiveScreenSharer((prev) => (prev?.userId === user?.id ? null : prev));
 
     await syncLocalTracksToPeers(false);
 
@@ -962,8 +1432,8 @@ export default function VirtualClassroomRoom() {
   };
 
   const toggleScreenShare = async () => {
-    if (!isHost && !canSpeak) {
-      toast.error("Only authorized presenters can share screen.");
+    if (!canShareScreen) {
+      toast.error("Screen sharing is currently restricted by the host.");
       return;
     }
 
@@ -971,37 +1441,191 @@ export default function VirtualClassroomRoom() {
       await stopScreenSharing();
     } else {
       try {
-        const screenStream = await navigator.mediaDevices.getDisplayMedia({
-          video: { cursor: "always" } as any,
-          audio: true,
-        });
+        const screenStream = await captureScreenShareStream();
         screenStreamRef.current = screenStream;
         const screenVideoTrack = screenStream.getVideoTracks()[0];
 
         setIsScreenSharing(true);
-        setActiveScreenSharer({ userId: user.id, name: profile?.name || "Host" });
+        setActiveScreenSharer({ userId: user.id, name: profile?.name || (isHost ? "Host" : "Participant") });
         attachVideoStream(screenStream);
 
         await syncLocalTracksToPeers(true);
 
-        // Handle user clicking native browser "Stop sharing" button
-        screenVideoTrack.onended = () => {
-          stopScreenSharing();
-        };
+        // Handle user clicking native browser/OS "Stop sharing" button
+        if (screenVideoTrack) {
+          screenVideoTrack.onended = () => {
+            void stopScreenSharing();
+          };
+        }
 
         channelRef.current?.send({
           type: "broadcast",
           event: "screen_share_status",
-          payload: { isSharing: true, userId: user.id, userName: profile?.name || "Host" },
+          payload: { isSharing: true, userId: user.id, userName: profile?.name || (isHost ? "Host" : "Participant") },
         });
 
         toast.success("Screen sharing started! All participants see your screen live.");
-      } catch (err: any) {
-        if (err.name !== "NotAllowedError") {
+      } catch (err: unknown) {
+        const errorObj = err as { name?: string; message?: string };
+        if (errorObj?.name === "ScreenShareUnsupportedError") {
+          toast.error(
+            errorObj.message ||
+              "This mobile browser cannot capture your screen. Use Chat → Image Share or Notes instead.",
+            { duration: 7000 }
+          );
+        } else if (errorObj?.name !== "NotAllowedError" && errorObj?.name !== "AbortError") {
           console.error("Screen share error:", err);
-          toast.error("Screen share failed: " + (err.message || "Unknown error"));
+          toast.error("Screen share failed: " + (errorObj?.message || "Unknown error"));
         }
       }
+    }
+  };
+
+  // Host Classroom Management Controls
+  const handleHostToggleParticipantMic = async (targetUserId: string, mute: boolean) => {
+    if (!isHost || !virtualClass) return;
+    const nextMuted = mute
+      ? Array.from(new Set([...mutedParticipantIds, targetUserId]))
+      : mutedParticipantIds.filter((id) => id !== targetUserId);
+    setMutedParticipantIds(nextMuted);
+
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "host_media_control",
+      payload: { targetUserId, action: mute ? "mute_mic" : "allow_mic" },
+    });
+    await updateVirtualClassMediaPermissions(virtualClass.id, { muted_participant_ids: nextMuted });
+    toast.success(mute ? "Participant microphone muted" : "Participant microphone restored");
+  };
+
+  const handleHostToggleParticipantScreenShare = async (targetUserId: string, allow: boolean) => {
+    if (!isHost || !virtualClass) return;
+    const nextBlocked = allow
+      ? blockedScreenShareIds.filter((id) => id !== targetUserId)
+      : Array.from(new Set([...blockedScreenShareIds, targetUserId]));
+    setBlockedScreenShareIds(nextBlocked);
+
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "host_media_control",
+      payload: { targetUserId, action: allow ? "allow_screen" : "revoke_screen" },
+    });
+    await updateVirtualClassMediaPermissions(virtualClass.id, { blocked_screen_share_ids: nextBlocked });
+    toast.success(allow ? "Participant screen sharing allowed" : "Participant screen sharing disabled");
+  };
+
+  const handleToggleGlobalScreenShare = async () => {
+    if (!isHost || !virtualClass) return;
+    const nextVal = !allowParticipantScreenShare;
+    setAllowParticipantScreenShare(nextVal);
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "room_permissions_updated",
+      payload: { allowParticipantScreenShare: nextVal },
+    });
+    await updateVirtualClassMediaPermissions(virtualClass.id, {
+      allow_participant_screen_share: nextVal,
+    });
+    toast.success(
+      nextVal ? "Participants are allowed to share screens" : "Screen sharing restricted to host only"
+    );
+  };
+
+  const handleReconnectPeer = async (targetUserId: string) => {
+    const pc = peerConnectionsRef.current.get(targetUserId);
+    if (!pc || !user || !channelRef.current) return;
+    try {
+      pc.restartIce();
+      if (pc.signalingState === "stable") {
+        const offer = await pc.createOffer({ iceRestart: true });
+        await pc.setLocalDescription(offer);
+        channelRef.current.send({
+          type: "broadcast",
+          event: "webrtc_offer",
+          payload: {
+            fromUserId: user.id,
+            toUserId: targetUserId,
+            name: profileNameRef.current,
+            sdp: offer,
+          },
+        });
+      }
+      toast.info("Reconnecting peer connection...");
+    } catch (err) {
+      console.warn("Peer reconnect failed:", err);
+    }
+  };
+
+  const handleExtendSession = async (addedMinutes: number = 15) => {
+    if (!isHost || !virtualClass || isExtendingSession) return;
+    setIsExtendingSession(true);
+    try {
+      const currentEndMs = virtualClass.scheduled_end
+        ? new Date(virtualClass.scheduled_end).getTime()
+        : new Date(virtualClass.scheduled_start).getTime() + (virtualClass.duration_minutes || 90) * 60_000;
+      const newEndIso = new Date(currentEndMs + addedMinutes * 60_000).toISOString();
+      const newDuration = (virtualClass.duration_minutes || 90) + addedMinutes;
+
+      const ok = await extendVirtualClassSession(virtualClass.id, newDuration, newEndIso);
+      if (!ok) {
+        toast.error("Failed to extend class duration");
+        return;
+      }
+
+      setVirtualClass((prev) =>
+        prev ? { ...prev, duration_minutes: newDuration, scheduled_end: newEndIso } : prev
+      );
+      channelRef.current?.send({
+        type: "broadcast",
+        event: "session_extended",
+        payload: { addedMinutes, durationMinutes: newDuration, scheduledEnd: newEndIso },
+      });
+      toast.success(`Extended session by +${addedMinutes} minutes`);
+    } finally {
+      setIsExtendingSession(false);
+    }
+  };
+
+  const handleUploadChatImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !virtualClass || !user) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please select an image file (PNG, JPG, WebP, GIF).");
+      return;
+    }
+    setIsUploadingChatImage(true);
+    try {
+      const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const filePath = `${virtualClass.id}/chat_${Date.now()}_${cleanName}`;
+      const { error: uploadErr } = await supabase.storage
+        .from("class-resources")
+        .upload(filePath, file, { contentType: file.type, upsert: false });
+      if (uploadErr) throw uploadErr;
+
+      const { data: pubData } = supabase.storage.from("class-resources").getPublicUrl(filePath);
+      const imageMsg: ChatMessage = {
+        id: Math.random().toString(36).substring(2, 9),
+        senderName: profile?.name || "Participant",
+        senderRole: isHost ? "Host" : undefined,
+        isHost,
+        text: `Shared an image: ${file.name}`,
+        imageUrl: pubData.publicUrl,
+        imageName: file.name,
+        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+
+      setMessages((prev) => [...prev, imageMsg]);
+      channelRef.current?.send({
+        type: "broadcast",
+        event: "new_message",
+        payload: imageMsg,
+      });
+      toast.success("Image shared with class!");
+    } catch (err: any) {
+      toast.error("Image upload failed: " + (err.message || "Unknown error"));
+    } finally {
+      setIsUploadingChatImage(false);
+      if (chatImageInputRef.current) chatImageInputRef.current.value = "";
     }
   };
 
@@ -1432,212 +2056,485 @@ export default function VirtualClassroomRoom() {
     );
   }
 
+  if (
+    virtualClass.status === "ended" ||
+    virtualClass.status === "cancelled" ||
+    countdown?.phase === "ended"
+  ) {
+    const isCancelled = virtualClass.status === "cancelled";
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background p-4">
+        <Card className="w-full max-w-md p-6 glass-card border-border/80 shadow-2xl text-center space-y-5">
+          <div className="w-14 h-14 rounded-full bg-primary/10 border border-primary/30 flex items-center justify-center mx-auto text-primary">
+            <Clock className="w-7 h-7" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-foreground">
+              {isCancelled ? "Class Cancelled" : "Class Session Concluded"}
+            </h2>
+            <p className="text-xs text-muted-foreground mt-1">
+              {isCancelled
+                ? `"${virtualClass.title}" has been cancelled by the host.`
+                : `"${virtualClass.title}" has ended. Expired or completed sessions cannot be restarted.`}
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate("/virtual-classes")}
+              className="flex-1 border-border/60 text-xs"
+            >
+              Back to Hub
+            </Button>
+            {!isCancelled && (
+              <Button
+                size="sm"
+                onClick={() => navigate(`/virtual-classes/summary/${virtualClass.room_id}`)}
+                className="flex-1 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold"
+              >
+                View Class Summary
+              </Button>
+            )}
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   const localPresenting = videoActive || isScreenSharing;
-  const stageRemotePeer = !localPresenting
-    ? (remotePeers.find(
-        (p) => p.userId === activeScreenSharer?.userId && streamHasLiveVideo(p.stream)
-      ) ||
-        remotePeers.find(
-          (p) => p.isHost && streamHasLiveVideo(p.stream) && p.hasVideo !== false
-        ) ||
-        remotePeers.find((p) => streamHasLiveVideo(p.stream) && p.hasVideo !== false))
+  const remoteScreenSharePeer = remotePeers.find(
+    (p) =>
+      p.userId !== user?.id &&
+      (p.userId === activeScreenSharer?.userId || p.isScreenSharing) &&
+      streamHasLiveVideo(p.stream)
+  );
+  const stageRemotePeer = remoteScreenSharePeer
+    ? remoteScreenSharePeer
+    : !localPresenting
+    ? remotePeers.find(
+        (p) => p.isHost && streamHasLiveVideo(p.stream) && p.hasVideo !== false
+      ) || remotePeers.find((p) => streamHasLiveVideo(p.stream) && p.hasVideo !== false)
     : undefined;
+  const showLocalInCorner = Boolean(localPresenting && remoteScreenSharePeer);
   const stripPeers = stageRemotePeer
     ? remotePeers.filter((p) => p.userId !== stageRemotePeer.userId)
     : remotePeers;
 
+  const activeStageStream: MediaStream | null = remoteScreenSharePeer
+    ? remoteScreenSharePeer.stream
+    : localPresenting
+    ? isScreenSharing
+      ? screenStreamRef.current
+      : localStreamRef.current
+    : stageRemotePeer
+    ? stageRemotePeer.stream
+    : null;
+
+  const activeStageTitle = remoteScreenSharePeer
+    ? `${remoteScreenSharePeer.name}'s Shared Screen`
+    : localPresenting
+    ? isScreenSharing
+      ? "Your Shared Screen"
+      : `${profile?.name || "Your"} Camera`
+    : stageRemotePeer
+    ? `${stageRemotePeer.name}${stageRemotePeer.isHost ? " (Host)" : ""}`
+    : virtualClass.title;
+
+  const isLowTime = countdown?.phase === "active" && countdown.seconds <= 300;
+  const sharedSlideIsImage = isImageResourceUrl(virtualClass.presentation_slides_url);
+  const screenShareAvailable = isScreenShareSupported();
+  const unreadQaCount = qaItems.filter((q) => !q.is_answered).length;
+
+  const openInteractiveTab = (tab: "chat" | "qa" | "participants" | "queue") => {
+    setActiveTab(tab);
+    setMobilePanelOpen(true);
+  };
+
   return (
-    <div className="h-screen w-screen bg-background flex flex-col overflow-hidden text-foreground">
-      {/* TOP BAR / HEADER */}
-      <header className="h-14 border-b border-border/60 bg-card/60 backdrop-blur-md px-4 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
+    <div className="h-[100dvh] w-full bg-background flex flex-col overflow-hidden text-foreground">
+      {/* Shared Hidden File Inputs (accessible from both desktop header and mobile dropdowns) */}
+      {isHost && (
+        <input
+          ref={resourceInputRef}
+          type="file"
+          accept=".pdf,.ppt,.pptx,.doc,.docx,.png,.jpg,.jpeg,.webp,.gif"
+          onChange={handleUploadClassResource}
+          className="hidden"
+        />
+      )}
+
+      {/* TOP BAR / RESPONSIVE HEADER */}
+      <header className="min-h-13 sm:h-14 border-b border-border/60 bg-card/70 backdrop-blur-md px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {virtualClass.status === "live" ? (
-              <Badge className="bg-destructive text-destructive-foreground animate-pulse text-[10px] font-bold px-2 py-0.5">
-                ● LIVE WEBINAR
+              <Badge className="bg-destructive text-destructive-foreground animate-pulse text-[10px] font-bold px-1.5 sm:px-2 py-0.5">
+                ● LIVE<span className="hidden sm:inline">&nbsp;WEBINAR</span>
               </Badge>
             ) : (
-              <Badge variant="outline" className="border-amber-500/40 text-amber-400 text-[10px] font-bold px-2 py-0.5">
+              <Badge variant="outline" className="border-amber-500/40 text-amber-400 text-[10px] font-bold px-1.5 sm:px-2 py-0.5">
                 ● {virtualClass.status.toUpperCase()}
               </Badge>
             )}
-            <Badge variant="outline" className="border-primary/40 text-primary text-[10px] hidden sm:inline-flex">
+            <Badge variant="outline" className="border-primary/40 text-primary text-[10px] hidden md:inline-flex">
               {virtualClass.subject}
             </Badge>
           </div>
 
-          <div className="h-4 w-px bg-border/60 hidden sm:block" />
+          <div className="h-4 w-px bg-border/60 hidden md:block shrink-0" />
 
-          <div>
-            <h1 className="text-sm font-bold text-foreground truncate max-w-[200px] sm:max-w-md">
+          <button
+            type="button"
+            onClick={() => setClassInfoOpen(true)}
+            className="min-w-0 text-left group"
+            title="View class details"
+          >
+            <h1 className="text-xs sm:text-sm font-bold text-foreground truncate max-w-[130px] sm:max-w-xs md:max-w-md group-hover:text-primary transition-colors">
               {virtualClass.title}
             </h1>
-            <p className="text-[10px] text-muted-foreground hidden sm:block">
+            <p className="text-[10px] text-muted-foreground hidden md:block truncate">
               Host: {virtualClass.host?.name || "Verified Educator"} • Max Capacity: {virtualClass.max_capacity}
             </p>
-          </div>
+          </button>
         </div>
 
-        {/* Live Metrics, Resources & Exit */}
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* Class Resources (Host upload or Attendee download) */}
-          {isHost ? (
-            <div>
-              <input
-                ref={resourceInputRef}
-                type="file"
-                accept=".pdf,.ppt,.pptx,.doc,.docx"
-                onChange={handleUploadClassResource}
-                className="hidden"
-              />
+        {/* Right Header Controls */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Persistent Authoritative Session Countdown */}
+          {countdown && (
+            <div
+              className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-full border text-[10px] sm:text-[11px] font-mono font-bold ${
+                isLowTime
+                  ? "bg-destructive/15 border-destructive/40 text-destructive animate-pulse"
+                  : countdown.phase === "upcoming"
+                  ? "bg-amber-500/15 border-amber-500/30 text-amber-400"
+                  : "bg-secondary/80 border-border/60 text-foreground"
+              }`}
+              title="Authoritative session countdown synced with server time"
+            >
+              <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <span>
+                {countdown.phase === "upcoming"
+                  ? `Starts ${formatCountdownDuration(countdown.seconds)}`
+                  : `${formatCountdownDuration(countdown.seconds)}`}
+                <span className="hidden sm:inline">
+                  {countdown.phase === "upcoming" ? "" : " left"}
+                </span>
+              </span>
+            </div>
+          )}
+
+          {/* Compact REC indicator on mobile/tablet when recording */}
+          {isRecording && (
+            <div className="flex lg:hidden items-center gap-1 px-2 py-1 rounded-full bg-destructive/20 border border-destructive/40 text-destructive text-[10px] font-mono font-bold animate-pulse">
+              <Disc className="w-3 h-3 animate-spin" />
+              <span>{isHost ? formatRecordingTime(recordingSeconds) : "REC"}</span>
+            </div>
+          )}
+
+          {/* Connected Attendees Pill (taps open People sheet on mobile) */}
+          <button
+            type="button"
+            onClick={() => openInteractiveTab("participants")}
+            className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-full bg-secondary hover:bg-secondary/80 text-foreground text-[11px] sm:text-xs font-mono border border-border/40 transition-colors"
+            title="Live connected participants"
+          >
+            <Users className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-primary" />
+            <span>{attendeeCount}</span>
+          </button>
+
+          {/* Desktop Action Buttons */}
+          <div className="hidden lg:flex items-center gap-2">
+            {isHost && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isExtendingSession}
+                onClick={() => handleExtendSession(15)}
+                className="text-[11px] h-8 px-2 gap-1 border-border/60"
+                title="Extend session by 15 minutes"
+              >
+                <PlusCircle className="w-3.5 h-3.5 text-primary" />
+                +15m
+              </Button>
+            )}
+
+            {isHost ? (
               <Button
                 size="sm"
                 variant="outline"
                 disabled={isUploadingResource}
                 onClick={() => resourceInputRef.current?.click()}
                 className="text-xs h-8 gap-1.5 border-border/60"
-                title="Share presentation slides or notes PDF"
+                title="Share presentation slides, notes PDF, or image"
               >
                 {isUploadingResource ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileUp className="w-3.5 h-3.5 text-accent" />}
-                <span className="hidden sm:inline">Upload Notes</span>
+                <span>Upload Notes</span>
               </Button>
-            </div>
-          ) : (
-            virtualClass.presentation_slides_url && (
-              <Button
-                size="sm"
-                variant="outline"
-                asChild
-                className="text-xs h-8 gap-1.5 border-accent/40 text-accent hover:bg-accent/10"
-              >
-                <a href={virtualClass.presentation_slides_url} target="_blank" rel="noopener noreferrer">
-                  <Download className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Download Notes</span>
-                </a>
-              </Button>
-            )
-          )}
+            ) : (
+              virtualClass.presentation_slides_url && (
+                sharedSlideIsImage ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      setLightboxContent({
+                        type: "image",
+                        src: virtualClass.presentation_slides_url!,
+                        title: `${virtualClass.title} — Shared Slide / Image`,
+                      })
+                    }
+                    className="text-xs h-8 gap-1.5 border-accent/40 text-accent hover:bg-accent/10"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>View Slide</span>
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    asChild
+                    className="text-xs h-8 gap-1.5 border-accent/40 text-accent hover:bg-accent/10"
+                  >
+                    <a href={virtualClass.presentation_slides_url} target="_blank" rel="noopener noreferrer">
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Notes</span>
+                    </a>
+                  </Button>
+                )
+              )
+            )}
 
-          {/* Recording Controls */}
-          {isHost ? (
-            isRecording ? (
-              <div className="flex items-center gap-1.5">
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-destructive/20 border border-destructive/40 text-destructive text-xs font-mono animate-pulse">
-                  <Disc className="w-3.5 h-3.5 animate-spin" />
-                  <span>REC {formatRecordingTime(recordingSeconds)}</span>
+            {isHost ? (
+              isRecording ? (
+                <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-destructive/20 border border-destructive/40 text-destructive text-xs font-mono animate-pulse">
+                    <Disc className="w-3.5 h-3.5 animate-spin" />
+                    <span>REC {formatRecordingTime(recordingSeconds)}</span>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={stopLiveRecording}
+                    className="text-xs h-8 gap-1 border-destructive/40 text-destructive hover:bg-destructive/10"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>Stop Rec</span>
+                  </Button>
                 </div>
+              ) : (
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={stopLiveRecording}
-                  className="text-xs h-8 gap-1 border-destructive/40 text-destructive hover:bg-destructive/10"
+                  onClick={startLiveRecording}
+                  className="text-xs h-8 gap-1.5 border-destructive/40 text-destructive hover:bg-destructive/10"
                 >
-                  <Square className="w-3 h-3 fill-current" />
-                  <span className="hidden sm:inline">Stop Rec</span>
+                  <Disc className="w-3.5 h-3.5 text-destructive" />
+                  <span>Start Recording</span>
                 </Button>
-              </div>
+              )
+            ) : (
+              isRecording && (
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-destructive/15 border border-destructive/30 text-destructive text-[11px] font-mono">
+                  <Disc className="w-3.5 h-3.5 animate-spin" />
+                  <span className="font-semibold">REC</span>
+                </div>
+              )
+            )}
+
+            {isHost && virtualClass.status === "scheduled" && (
+              <Button
+                size="sm"
+                onClick={handleGoLive}
+                className="text-xs h-8 gap-1.5 font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                <Radio className="w-3.5 h-3.5" />
+                Go Live
+              </Button>
+            )}
+
+            {isHost ? (
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={handleEndClass}
+                className="text-xs h-8 gap-1.5 font-bold"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                End Class
+              </Button>
             ) : (
               <Button
                 size="sm"
                 variant="outline"
-                onClick={startLiveRecording}
-                className="text-xs h-8 gap-1.5 border-destructive/40 text-destructive hover:bg-destructive/10"
+                onClick={() => navigate("/virtual-classes")}
+                className="text-xs h-8 gap-1.5 border-border/60"
               >
-                <Disc className="w-3.5 h-3.5 text-destructive" />
-                <span className="hidden sm:inline">Start Recording</span>
+                <LogOut className="w-3.5 h-3.5" />
+                Leave Room
               </Button>
-            )
-          ) : (
-            isRecording && (
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-destructive/15 border border-destructive/30 text-destructive text-[11px] font-mono">
-                <Disc className="w-3.5 h-3.5 animate-spin" />
-                <span className="font-semibold">REC</span>
-              </div>
-            )
-          )}
-
-          {/* Connected Attendees from Realtime Presence */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary text-foreground text-xs font-mono" title="Live connected participants">
-            <Users className="w-3.5 h-3.5 text-primary" />
-            <span>{attendeeCount}</span>
+            )}
           </div>
 
-          {/* Go Live (when scheduled) / End / Leave */}
-          {isHost && virtualClass.status === "scheduled" && (
-            <Button
-              size="sm"
-              onClick={handleGoLive}
-              className="text-xs h-8 gap-1.5 font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
-            >
-              <Radio className="w-3.5 h-3.5" />
-              Go Live
-            </Button>
-          )}
-          {isHost ? (
-            <Button
-              size="sm"
-              variant="destructive"
-              onClick={handleEndClass}
-              className="text-xs h-8 gap-1.5 font-bold"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              End Class
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => navigate("/virtual-classes")}
-              className="text-xs h-8 gap-1.5 border-border/60"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Leave Room
-            </Button>
-          )}
+          {/* Mobile & Tablet Header Overflow Dropdown */}
+          <div className="lg:hidden flex items-center">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 w-8 p-0 border-border/60"
+                  title="Class menu & actions"
+                >
+                  <MoreVertical className="w-4 h-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuItem onClick={() => setClassInfoOpen(true)} className="gap-2 text-xs">
+                  <Info className="w-3.5 h-3.5 text-primary" />
+                  Class Info &amp; Announcements
+                </DropdownMenuItem>
+
+                {isHost && virtualClass.status === "scheduled" && (
+                  <DropdownMenuItem onClick={handleGoLive} className="gap-2 text-xs text-emerald-500 font-semibold">
+                    <Radio className="w-3.5 h-3.5" />
+                    Go Live Now
+                  </DropdownMenuItem>
+                )}
+
+                {isHost && (
+                  <DropdownMenuItem
+                    disabled={isExtendingSession}
+                    onClick={() => handleExtendSession(15)}
+                    className="gap-2 text-xs"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5 text-primary" />
+                    Extend Session (+15m)
+                  </DropdownMenuItem>
+                )}
+
+                {isHost ? (
+                  <DropdownMenuItem
+                    disabled={isUploadingResource}
+                    onClick={() => resourceInputRef.current?.click()}
+                    className="gap-2 text-xs"
+                  >
+                    <FileUp className="w-3.5 h-3.5 text-accent" />
+                    {isUploadingResource ? "Uploading Notes..." : "Upload Slides / Notes"}
+                  </DropdownMenuItem>
+                ) : (
+                  virtualClass.presentation_slides_url && (
+                    sharedSlideIsImage ? (
+                      <DropdownMenuItem
+                        onClick={() =>
+                          setLightboxContent({
+                            type: "image",
+                            src: virtualClass.presentation_slides_url!,
+                            title: `${virtualClass.title} — Shared Slide / Image`,
+                          })
+                        }
+                        className="gap-2 text-xs text-accent"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        View Shared Slide
+                      </DropdownMenuItem>
+                    ) : (
+                      <DropdownMenuItem asChild className="gap-2 text-xs text-accent">
+                        <a href={virtualClass.presentation_slides_url} target="_blank" rel="noopener noreferrer">
+                          <Download className="w-3.5 h-3.5" />
+                          Download Class Notes
+                        </a>
+                      </DropdownMenuItem>
+                    )
+                  )
+                )}
+
+                {isHost && (
+                  <DropdownMenuItem
+                    onClick={isRecording ? stopLiveRecording : startLiveRecording}
+                    className="gap-2 text-xs text-destructive"
+                  >
+                    {isRecording ? <Square className="w-3.5 h-3.5 fill-current" /> : <Disc className="w-3.5 h-3.5" />}
+                    {isRecording ? "Stop Recording" : "Start Recording"}
+                  </DropdownMenuItem>
+                )}
+
+                <DropdownMenuSeparator />
+
+                {isHost ? (
+                  <DropdownMenuItem
+                    onClick={handleEndClass}
+                    className="gap-2 text-xs text-destructive font-semibold"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    End Class for All
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem
+                    onClick={() => navigate("/virtual-classes")}
+                    className="gap-2 text-xs text-destructive font-semibold"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Leave Classroom
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
       </header>
 
       {/* ANNOUNCEMENT BANNER */}
       {virtualClass.host_announcements && (
-        <div className="bg-primary/10 border-b border-primary/20 px-4 py-1.5 text-xs text-primary flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2 truncate">
-            <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" />
-            <span className="font-semibold truncate">Host Announcement:</span>
+        <button
+          type="button"
+          onClick={() => setClassInfoOpen(true)}
+          className="w-full bg-primary/10 border-b border-primary/20 px-3 sm:px-4 py-1 text-[11px] sm:text-xs text-primary flex items-center justify-between shrink-0 text-left hover:bg-primary/15 transition-colors"
+        >
+          <div className="flex items-center gap-1.5 sm:gap-2 truncate">
+            <Sparkles className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-accent shrink-0" />
+            <span className="font-semibold shrink-0">Notice:</span>
             <span className="truncate">{virtualClass.host_announcements}</span>
           </div>
-        </div>
+          <ChevronRight className="w-3.5 h-3.5 shrink-0 sm:hidden opacity-70" />
+        </button>
       )}
 
       {/* MAIN CONTENT AREA */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden relative">
         {/* LEFT / CENTER: STAGE & MEDIA DISPLAY */}
-        <div className="flex-1 flex flex-col bg-slate-950 p-3 sm:p-4 relative overflow-hidden">
+        <div className="flex-1 flex flex-col min-h-0 bg-slate-950 p-2 sm:p-3 lg:p-4 relative overflow-hidden">
           {/* STAGE CONTAINER */}
-          <div className="flex-1 w-full rounded-2xl overflow-hidden bg-black/90 border border-border/40 relative flex items-center justify-center shadow-2xl">
+          <div className="flex-1 min-h-0 w-full rounded-xl sm:rounded-2xl overflow-hidden bg-black/90 border border-border/40 relative flex items-center justify-center shadow-2xl">
             {/* Render one audio element per connected remote peer */}
             {remotePeers.map((peer) => (
               <RemotePeerAudio key={`audio-${peer.userId}`} stream={peer.stream} />
             ))}
 
-            {/* Local Video Stream / Screen Share */}
+            {/* Local Video Stream / Screen Share (moves to corner tile if a remote peer is sharing screen) */}
             <video
               ref={videoRef}
               autoPlay
               playsInline
               muted
-              className={`w-full h-full object-contain ${
-                localPresenting ? "block" : "hidden"
-              }`}
+              className={
+                !localPresenting
+                  ? "hidden"
+                  : showLocalInCorner
+                  ? "absolute bottom-2.5 left-2.5 sm:bottom-4 sm:left-4 w-24 h-16 sm:w-44 sm:h-28 z-20 rounded-xl border border-white/25 shadow-xl object-cover bg-slate-900"
+                  : "w-full h-full object-contain"
+              }
             />
 
             {/* Remote Presenter / Screen Share Stage Stream */}
-            {!localPresenting && stageRemotePeer && (
+            {stageRemotePeer && (
               <>
                 <StageRemoteVideo stream={stageRemotePeer.stream} />
-                <div className="absolute top-4 left-4 z-20 flex items-center gap-2 bg-black/70 text-white px-3 py-1 rounded-full text-xs font-medium border border-white/10 backdrop-blur-sm">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>
-                    {activeScreenSharer?.userId === stageRemotePeer.userId
+                <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 flex items-center gap-1.5 sm:gap-2 bg-black/75 text-white px-2.5 sm:px-3 py-1 rounded-full text-[11px] sm:text-xs font-medium border border-white/10 backdrop-blur-sm max-w-[70%] truncate">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  <span className="truncate">
+                    {remoteScreenSharePeer || activeScreenSharer?.userId === stageRemotePeer.userId
                       ? `${stageRemotePeer.name} is sharing screen`
                       : `${stageRemotePeer.name}${stageRemotePeer.isHost ? " (Host)" : ""}`}
                   </span>
@@ -1645,27 +2542,77 @@ export default function VirtualClassroomRoom() {
               </>
             )}
 
+            {/* Shared Slide / Image Thumbnail Overlay (when an image resource was uploaded) */}
+            {sharedSlideIsImage && virtualClass.presentation_slides_url && (
+              <button
+                type="button"
+                onClick={() =>
+                  setLightboxContent({
+                    type: "image",
+                    src: virtualClass.presentation_slides_url!,
+                    title: `${virtualClass.title} — Shared Slide`,
+                  })
+                }
+                className="absolute top-2.5 right-2.5 sm:top-4 sm:right-4 z-20 group flex items-center gap-1.5 sm:gap-2 bg-black/80 hover:bg-black/95 text-white p-1 sm:p-1.5 pr-2.5 sm:pr-3 rounded-xl border border-white/15 backdrop-blur-sm shadow-lg transition-all"
+                title="Enlarge shared slide image"
+              >
+                <img
+                  src={virtualClass.presentation_slides_url}
+                  alt="Shared slide"
+                  className="w-8 h-6 sm:w-10 sm:h-8 rounded object-cover border border-white/10"
+                />
+                <span className="text-[10px] sm:text-[11px] font-semibold flex items-center gap-1">
+                  <Maximize2 className="w-3 h-3 text-primary" />
+                  Slide
+                </span>
+              </button>
+            )}
+
+            {/* Enlarge / Zoom Active Stage Stream Button */}
+            {activeStageStream && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  setLightboxContent({
+                    type: "stream",
+                    stream: activeStageStream,
+                    title: activeStageTitle,
+                    subtitle: "Live Classroom Feed • Pinch, scroll, or click + to zoom",
+                  })
+                }
+                className={`absolute z-20 h-8 px-2.5 text-[11px] sm:text-xs gap-1 sm:gap-1.5 bg-black/80 hover:bg-primary text-white border border-white/20 backdrop-blur-sm shadow-lg ${
+                  sharedSlideIsImage ? "top-12 sm:top-16 right-2.5 sm:right-4" : "top-2.5 sm:top-4 right-2.5 sm:right-4"
+                }`}
+                title="Enlarge & Zoom Shared View"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>Enlarge</span>
+              </Button>
+            )}
+
             {/* Stage Placeholder when neither local nor remote video is active */}
             {!localPresenting && !stageRemotePeer && (
-              <div className="text-center space-y-4 p-6 max-w-lg">
-                <div className="w-20 h-20 rounded-full bg-primary/20 border border-primary/40 flex items-center justify-center mx-auto shadow-inner">
-                  <Video className="w-10 h-10 text-primary" />
+              <div className="text-center space-y-3 sm:space-y-4 p-4 sm:p-6 max-w-lg">
+                <div className="w-14 h-14 sm:w-20 sm:h-20 rounded-full bg-primary/20 border border-primary/40 flex items-center justify-center mx-auto shadow-inner">
+                  <Video className="w-7 h-7 sm:w-10 sm:h-10 text-primary" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-white">
-                    {virtualClass.host?.name || "The Host"}'s Stage
+                  <h3 className="text-sm sm:text-base font-bold text-white">
+                    {virtualClass.host?.name || "The Host"}&apos;s Stage
                   </h3>
-                  <p className="text-xs text-slate-400 mt-1">
+                  <p className="text-[11px] sm:text-xs text-slate-400 mt-1">
                     {isHost
-                      ? "Turn on your camera or share your screen below to begin broadcasting to attendees."
-                      : "The host's presentation broadcast will appear here once active. Listen in via audio or participate in Q&A."}
+                      ? "Turn on your camera or share your screen below to begin broadcasting."
+                      : "Turn on your camera, microphone, or share your screen below to collaborate live."}
                   </p>
                 </div>
-                <div className="flex items-center justify-center gap-2 pt-2">
-                  <Badge variant="outline" className="text-slate-400 border-slate-700 text-[11px]">
-                    1080p WebRTC Broadcast
+                <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 pt-1">
+                  <Badge variant="outline" className="text-slate-400 border-slate-700 text-[10px] sm:text-[11px]">
+                    Interactive WebRTC Stage
                   </Badge>
-                  <Badge variant="outline" className="text-slate-400 border-slate-700 text-[11px]">
+                  <Badge variant="outline" className="text-slate-400 border-slate-700 text-[10px] sm:text-[11px]">
                     Low-Latency Audio
                   </Badge>
                 </div>
@@ -1674,132 +2621,234 @@ export default function VirtualClassroomRoom() {
 
             {/* Speaking Status Overlay */}
             {canSpeak && !isHost && (
-              <div className="absolute top-4 right-4 z-20 flex items-center gap-2 bg-emerald-500/90 text-white px-3 py-1 rounded-full text-xs font-semibold shadow-lg backdrop-blur-sm animate-pulse">
+              <div className="hidden sm:flex absolute bottom-4 left-4 z-20 items-center gap-2 bg-emerald-500/90 text-white px-3 py-1 rounded-full text-xs font-semibold shadow-lg backdrop-blur-sm">
                 <Mic className="w-3.5 h-3.5" />
-                You have speaking permission
+                Speaking Approved
               </div>
             )}
 
-            {/* Remote Participant Tiles — bottom-right strip */}
+            {/* Desktop Remote Participant Tiles — bottom-right overlay strip */}
             {stripPeers.length > 0 && (
-              <div className="absolute bottom-4 right-4 z-20 flex flex-col gap-2 max-h-72 overflow-y-auto">
+              <div className="hidden md:flex absolute bottom-4 right-4 z-20 flex-col gap-2 max-h-72 overflow-y-auto">
                 {stripPeers.map((peer) => (
-                  <RemotePeerTile key={peer.userId} peer={peer} />
+                  <RemotePeerTile
+                    key={peer.userId}
+                    peer={peer}
+                    isSpeaking={speakingUserIds.has(peer.userId)}
+                    onEnlarge={() =>
+                      setLightboxContent({
+                        type: "stream",
+                        stream: peer.stream,
+                        title: `${peer.name}${peer.isHost ? " (Host)" : ""}`,
+                        subtitle: "Live Participant Feed",
+                      })
+                    }
+                  />
                 ))}
               </div>
             )}
           </div>
 
+          {/* Mobile Horizontal Participant Strip (below stage so stage stays unobstructed) */}
+          {stripPeers.length > 0 && (
+            <div className="flex md:hidden items-center gap-2 overflow-x-auto pt-2 pb-0.5 shrink-0">
+              {stripPeers.map((peer) => (
+                <RemotePeerTile
+                  key={`mobile-${peer.userId}`}
+                  peer={peer}
+                  compact
+                  isSpeaking={speakingUserIds.has(peer.userId)}
+                  onEnlarge={() =>
+                    setLightboxContent({
+                      type: "stream",
+                      stream: peer.stream,
+                      title: `${peer.name}${peer.isHost ? " (Host)" : ""}`,
+                      subtitle: "Live Participant Feed",
+                    })
+                  }
+                />
+              ))}
+            </div>
+          )}
+
           {/* BOTTOM CONTROLS DOCK */}
-          <div className="min-h-14 shrink-0 mt-3 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2 rounded-2xl bg-card/80 backdrop-blur-lg border border-border/60 shadow-lg">
-            {/* Left Controls: Audio / Video */}
-            <div className="flex items-center gap-2">
-              {(isHost || canSpeak || isInteractive) ? (
-                <>
-                  <Button
-                    size="sm"
-                    variant={micActive ? "default" : "secondary"}
-                    onClick={toggleMic}
-                    className={`h-10 px-3.5 rounded-xl gap-2 font-semibold text-xs ${
-                      micActive ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"
-                    }`}
-                  >
-                    {micActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-                    <span className="hidden sm:inline">{micActive ? "Mute" : "Unmute"}</span>
-                  </Button>
+          <div className="min-h-13 shrink-0 mt-2 sm:mt-3 flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-5 py-1.5 sm:py-2 rounded-2xl bg-card/90 backdrop-blur-lg border border-border/60 shadow-lg">
+            {/* Left Controls: Audio / Video / Screen Share */}
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <Button
+                size="sm"
+                variant={micActive ? "default" : "secondary"}
+                onClick={toggleMic}
+                disabled={isMicMutedByHost}
+                title={
+                  isMicMutedByHost
+                    ? "Muted by host"
+                    : micActive
+                    ? "Mute microphone"
+                    : "Unmute microphone"
+                }
+                className={`h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 sm:gap-2 font-semibold text-xs ${
+                  isMicMutedByHost
+                    ? "bg-destructive/15 text-destructive border border-destructive/30 opacity-80"
+                    : micActive
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-secondary text-muted-foreground"
+                }`}
+              >
+                {micActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                <span className="hidden md:inline">
+                  {isMicMutedByHost ? "Muted by Host" : micActive ? "Mute" : "Unmute"}
+                </span>
+              </Button>
 
-                  <Button
-                    size="sm"
-                    variant={videoActive ? "default" : "secondary"}
-                    onClick={toggleVideo}
-                    className={`h-10 px-3.5 rounded-xl gap-2 font-semibold text-xs ${
-                      videoActive ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"
-                    }`}
-                  >
-                    {videoActive ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
-                    <span className="hidden sm:inline">{videoActive ? "Stop Video" : "Start Video"}</span>
-                  </Button>
-                </>
-              ) : (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground bg-secondary/60 px-3 py-2 rounded-xl">
-                  <MicOff className="w-3.5 h-3.5 text-muted-foreground/60" />
-                  <span className="hidden sm:inline">Audience Muted</span>
-                </div>
-              )}
+              <Button
+                size="sm"
+                variant={videoActive ? "default" : "secondary"}
+                onClick={toggleVideo}
+                title={videoActive ? "Turn off camera" : "Turn on camera"}
+                className={`h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 sm:gap-2 font-semibold text-xs ${
+                  videoActive ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"
+                }`}
+              >
+                {videoActive ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
+                <span className="hidden md:inline">{videoActive ? "Stop Video" : "Start Video"}</span>
+              </Button>
 
-              {/* Screen Share (Host Only) */}
-              {isHost && (
+              {/* Share Screen button (with Mobile Photo Share menu when browser lacks getDisplayMedia) */}
+              {screenShareAvailable ? (
                 <Button
                   size="sm"
                   variant={isScreenSharing ? "default" : "outline"}
                   onClick={toggleScreenShare}
-                  className={`h-10 px-3.5 rounded-xl gap-2 text-xs border-border/60 ${
-                    isScreenSharing ? "bg-accent text-accent-foreground" : ""
+                  disabled={isScreenShareBlockedForUser}
+                  title={
+                    isScreenShareBlockedForUser
+                      ? "Screen sharing is restricted by the host"
+                      : isScreenSharing
+                      ? "Stop screen sharing"
+                      : "Share your screen"
+                  }
+                  className={`h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 sm:gap-2 text-xs border-border/60 ${
+                    isScreenSharing ? "bg-accent text-accent-foreground font-semibold" : ""
                   }`}
                 >
-                  <Share2 className="w-4 h-4" />
-                  <span className="hidden md:inline">{isScreenSharing ? "Stop Share" : "Share Screen"}</span>
+                  <ScreenShare className="w-4 h-4" />
+                  <span className="hidden md:inline">
+                    {isScreenSharing ? "Stop Share" : "Share Screen"}
+                  </span>
                 </Button>
+              ) : (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={isScreenShareBlockedForUser}
+                      title="Share content from mobile device"
+                      className="h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 text-xs border-border/60"
+                    >
+                      <Share2 className="w-4 h-4" />
+                      <span className="hidden md:inline">Share</span>
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-60">
+                    <DropdownMenuItem
+                      onClick={() => {
+                        setActiveTab("chat");
+                        setMobilePanelOpen(true);
+                        setTimeout(() => chatImageInputRef.current?.click(), 100);
+                      }}
+                      className="gap-2 text-xs font-medium"
+                    >
+                      <ImageIcon className="w-4 h-4 text-primary" />
+                      Share Screenshot / Photo in Chat
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={toggleScreenShare}
+                      className="gap-2 text-xs text-muted-foreground"
+                    >
+                      <ScreenShare className="w-4 h-4" />
+                      Try Screen Share (Mobile Browser Info)
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               )}
-            </div>
 
-            {/* Center Controls: Attendee Hand Raise */}
-            <div className="flex items-center gap-2">
+              {/* Attendee Raise Hand */}
               {!isHost && (
                 <Button
                   size="sm"
                   variant={handRaised ? "default" : "outline"}
                   onClick={handleToggleHandRaise}
-                  className={`h-10 px-4 rounded-xl gap-2 text-xs font-bold transition-all ${
+                  title={handRaised ? "Lower raised hand" : "Raise hand to request mic"}
+                  className={`h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 text-xs font-bold transition-all ${
                     handRaised
                       ? "bg-amber-500 hover:bg-amber-600 text-white shadow-lg shadow-amber-500/20"
                       : "border-border/60 hover:border-amber-500/40 text-foreground"
                   }`}
                 >
                   <Hand className={`w-4 h-4 ${handRaised ? "animate-bounce" : ""}`} />
-                  <span>{handRaised ? "Hand Raised (In Queue)" : "Raise Hand"}</span>
+                  <span className="hidden sm:inline">{handRaised ? "Raised" : "Raise Hand"}</span>
                 </Button>
               )}
             </div>
 
-            {/* Right Controls: Tab Switchers for Mobile/Drawer */}
-            <div className="flex items-center gap-1.5">
+            {/* Right Controls: Panel Tab Switchers (opens Popup Drawer on Mobile/Tablet) */}
+            <div className="flex items-center gap-1 sm:gap-1.5">
               <Button
                 size="sm"
-                variant={activeTab === "chat" ? "default" : "ghost"}
-                onClick={() => setActiveTab("chat")}
-                className="h-10 w-10 p-0 rounded-xl relative"
+                variant={activeTab === "chat" && mobilePanelOpen ? "default" : "ghost"}
+                onClick={() => openInteractiveTab("chat")}
+                className="h-10 w-9 sm:w-10 p-0 rounded-xl relative"
                 title="Live Chat"
               >
                 <MessageSquare className="w-4 h-4" />
+                {messages.length > 1 && (
+                  <span className="lg:hidden absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-primary text-[9px] text-white flex items-center justify-center font-bold">
+                    {messages.length - 1}
+                  </span>
+                )}
               </Button>
 
               <Button
                 size="sm"
-                variant={activeTab === "qa" ? "default" : "ghost"}
-                onClick={() => setActiveTab("qa")}
-                className="h-10 w-10 p-0 rounded-xl relative"
+                variant={activeTab === "qa" && mobilePanelOpen ? "default" : "ghost"}
+                onClick={() => openInteractiveTab("qa")}
+                className="h-10 w-9 sm:w-10 p-0 rounded-xl relative"
                 title="Q&A"
               >
                 <HelpCircle className="w-4 h-4" />
-                {qaItems.filter((q) => !q.is_answered).length > 0 && (
-                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-primary text-[10px] text-white flex items-center justify-center font-bold">
-                    {qaItems.filter((q) => !q.is_answered).length}
+                {unreadQaCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-primary text-[9px] text-white flex items-center justify-center font-bold">
+                    {unreadQaCount}
                   </span>
                 )}
+              </Button>
+
+              <Button
+                size="sm"
+                variant={activeTab === "participants" && mobilePanelOpen ? "default" : "ghost"}
+                onClick={() => openInteractiveTab("participants")}
+                className="h-10 w-9 sm:w-10 p-0 rounded-xl relative"
+                title="Participants & Controls"
+              >
+                <Users className="w-4 h-4" />
+                <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-secondary text-[9px] text-foreground flex items-center justify-center font-bold border border-border/60">
+                  {attendeeCount}
+                </span>
               </Button>
 
               {isHost && (
                 <Button
                   size="sm"
-                  variant={activeTab === "queue" ? "default" : "ghost"}
-                  onClick={() => setActiveTab("queue")}
-                  className="h-10 w-10 p-0 rounded-xl relative"
+                  variant={activeTab === "queue" && mobilePanelOpen ? "default" : "ghost"}
+                  onClick={() => openInteractiveTab("queue")}
+                  className="h-10 w-9 sm:w-10 p-0 rounded-xl relative"
                   title="Speaker Queue"
                 >
                   <Hand className="w-4 h-4" />
                   {handRaises.length > 0 && (
-                    <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-[10px] text-white flex items-center justify-center font-bold">
+                    <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-500 text-[9px] text-white flex items-center justify-center font-bold">
                       {handRaises.length}
                     </span>
                   )}
@@ -1809,16 +2858,35 @@ export default function VirtualClassroomRoom() {
           </div>
         </div>
 
-        {/* RIGHT: INTERACTIVE PANEL (CHAT / Q&A / QUEUE) */}
-        <div className="w-80 md:w-96 border-l border-border/60 bg-card/60 backdrop-blur-md flex flex-col shrink-0">
+        {/* Mobile Backdrop behind Bottom-Sheet Popup */}
+        {mobilePanelOpen && (
+          <div
+            onClick={() => setMobilePanelOpen(false)}
+            className="fixed inset-0 z-30 bg-black/60 backdrop-blur-sm lg:hidden"
+          />
+        )}
+
+        {/* RIGHT SIDEBAR (Desktop) / BOTTOM SHEET POPUP (Mobile & Tablet) */}
+        <div
+          className={
+            mobilePanelOpen
+              ? "fixed inset-x-0 bottom-0 h-[78dvh] z-40 rounded-t-2xl border-t border-border/60 bg-card/95 backdrop-blur-xl shadow-2xl flex flex-col lg:static lg:h-auto lg:rounded-none lg:border-t-0 lg:border-l lg:w-80 xl:w-96 lg:bg-card/60 lg:shadow-none lg:shrink-0 overflow-hidden"
+              : "hidden lg:flex lg:w-80 xl:w-96 border-l border-border/60 bg-card/60 backdrop-blur-md flex-col shrink-0 overflow-hidden"
+          }
+        >
+          {/* Mobile sheet drag handle */}
+          <div className="lg:hidden flex justify-center pt-2 pb-0.5 shrink-0">
+            <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
+          </div>
+
           {/* Panel Header */}
-          <div className="p-3 border-b border-border/60 flex items-center justify-between">
-            <div className="flex items-center gap-1">
+          <div className="p-2.5 border-b border-border/60 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-1 overflow-x-auto">
               <Button
                 size="sm"
                 variant={activeTab === "chat" ? "secondary" : "ghost"}
                 onClick={() => setActiveTab("chat")}
-                className="text-xs h-8 px-2.5 gap-1.5 font-semibold"
+                className="text-xs h-8 px-2 gap-1 font-semibold shrink-0"
               >
                 <MessageSquare className="w-3.5 h-3.5" />
                 Chat
@@ -1827,23 +2895,42 @@ export default function VirtualClassroomRoom() {
                 size="sm"
                 variant={activeTab === "qa" ? "secondary" : "ghost"}
                 onClick={() => setActiveTab("qa")}
-                className="text-xs h-8 px-2.5 gap-1.5 font-semibold"
+                className="text-xs h-8 px-2 gap-1 font-semibold shrink-0"
               >
                 <HelpCircle className="w-3.5 h-3.5" />
                 Q&A ({qaItems.length})
+              </Button>
+              <Button
+                size="sm"
+                variant={activeTab === "participants" ? "secondary" : "ghost"}
+                onClick={() => setActiveTab("participants")}
+                className="text-xs h-8 px-2 gap-1 font-semibold shrink-0"
+              >
+                <Users className="w-3.5 h-3.5" />
+                People ({attendeeCount})
               </Button>
               {isHost && (
                 <Button
                   size="sm"
                   variant={activeTab === "queue" ? "secondary" : "ghost"}
                   onClick={() => setActiveTab("queue")}
-                  className="text-xs h-8 px-2.5 gap-1.5 font-semibold"
+                  className="text-xs h-8 px-2 gap-1 font-semibold shrink-0"
                 >
                   <Hand className="w-3.5 h-3.5" />
                   Queue ({handRaises.length})
                 </Button>
               )}
             </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setMobilePanelOpen(false)}
+              className="lg:hidden h-8 w-8 p-0 shrink-0 text-muted-foreground hover:text-foreground"
+              title="Close panel"
+            >
+              <X className="w-4 h-4" />
+            </Button>
           </div>
 
           {/* TAB 1: LIVE CHAT */}
@@ -1871,13 +2958,68 @@ export default function VirtualClassroomRoom() {
                       <span className="text-muted-foreground font-mono">{msg.time}</span>
                     </div>
                     <p className="leading-relaxed text-xs break-words">{msg.text}</p>
+                    {msg.imageUrl && (
+                      <div className="relative mt-1.5 group rounded-lg overflow-hidden border border-border/50 bg-black/30">
+                        <img
+                          src={msg.imageUrl}
+                          alt={msg.imageName || "Shared classroom image"}
+                          className="w-full max-h-44 object-contain cursor-pointer"
+                          onClick={() =>
+                            setLightboxContent({
+                              type: "image",
+                              src: msg.imageUrl!,
+                              title: msg.imageName || "Shared Image",
+                              subtitle: `Shared by ${msg.senderName}`,
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxContent({
+                              type: "image",
+                              src: msg.imageUrl!,
+                              title: msg.imageName || "Shared Image",
+                              subtitle: `Shared by ${msg.senderName}`,
+                            })
+                          }
+                          className="absolute top-1.5 right-1.5 px-2 py-1 rounded-md bg-black/75 text-white text-[10px] font-semibold flex items-center gap-1 hover:bg-primary transition-colors"
+                          title="Enlarge image"
+                        >
+                          <Maximize2 className="w-3 h-3" />
+                          Enlarge
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
                 <div ref={chatBottomRef} />
               </div>
 
-              {/* Chat Input */}
+              {/* Chat Input + Image Share */}
               <form onSubmit={handleSendMessage} className="p-3 border-t border-border/60 flex gap-2">
+                <input
+                  ref={chatImageInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleUploadChatImage}
+                  className="hidden"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isUploadingChatImage}
+                  onClick={() => chatImageInputRef.current?.click()}
+                  className="h-9 w-9 p-0 shrink-0 border-border/60"
+                  title="Share an image in class"
+                >
+                  {isUploadingChatImage ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5 text-primary" />
+                  )}
+                </Button>
                 <Input
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
@@ -1992,7 +3134,172 @@ export default function VirtualClassroomRoom() {
             </div>
           )}
 
-          {/* TAB 3: SPEAKER QUEUE (HOST ONLY) */}
+          {/* TAB 3: CONNECTED PARTICIPANTS & HOST MEDIA CONTROLS */}
+          {activeTab === "participants" && (
+            <div className="flex-1 p-3 overflow-y-auto space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-foreground">
+                    Connected Participants ({attendeeCount})
+                  </h4>
+                  <p className="text-[11px] text-muted-foreground">
+                    Live speaking status &amp; WebRTC diagnostics
+                  </p>
+                </div>
+              </div>
+
+              {isHost && (
+                <Card className="p-3 bg-secondary/40 border-border/60 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-foreground">Participant Screen Share</p>
+                    <p className="text-[10px] text-muted-foreground">
+                      {allowParticipantScreenShare ? "Allowed for participants" : "Host only"}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant={allowParticipantScreenShare ? "secondary" : "outline"}
+                    onClick={handleToggleGlobalScreenShare}
+                    className="h-7 text-[11px] shrink-0"
+                  >
+                    {allowParticipantScreenShare ? "Disable All" : "Allow All"}
+                  </Button>
+                </Card>
+              )}
+
+              <div className="space-y-2">
+                {(presenceParticipants.length > 0
+                  ? presenceParticipants
+                  : [
+                      {
+                        userId: user?.id || "self",
+                        name: profile?.name || "You",
+                        isHost,
+                        micActive,
+                        videoActive,
+                        isScreenSharing,
+                      },
+                    ]
+                ).map((p) => {
+                  const isSelf = p.userId === user?.id;
+                  const remotePeer = remotePeers.find((rp) => rp.userId === p.userId);
+                  const connState = isSelf ? "connected" : peerConnectionStates.get(p.userId) || "connecting";
+                  const diag = peerDiagnostics.get(p.userId);
+                  const isSpeakingNow = speakingUserIds.has(p.userId);
+                  const isMuted = mutedParticipantIds.includes(p.userId);
+                  const isScreenBlocked = blockedScreenShareIds.includes(p.userId);
+                  const liveMic = isSelf ? micActive : (remotePeer?.hasAudio ?? p.micActive);
+                  const liveVideo = isSelf ? videoActive : (remotePeer?.hasVideo ?? p.videoActive);
+                  const liveScreen = isSelf ? isScreenSharing : (remotePeer?.isScreenSharing ?? p.isScreenSharing);
+
+                  return (
+                    <Card key={p.userId} className="p-3 glass-card border-border/60 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div
+                            className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                              isSpeakingNow
+                                ? "bg-emerald-500/20 text-emerald-400 ring-2 ring-emerald-500/60"
+                                : "bg-primary/20 text-primary"
+                            }`}
+                          >
+                            {p.name.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-bold text-foreground truncate">
+                                {p.name}
+                                {isSelf && " (You)"}
+                              </span>
+                              {p.isHost && (
+                                <Badge className="bg-primary/20 text-primary border-primary/30 text-[9px] py-0 px-1">
+                                  HOST
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                              <span
+                                className={`inline-flex items-center gap-1 ${
+                                  connState === "connected"
+                                    ? "text-emerald-400"
+                                    : connState === "failed" || connState === "disconnected"
+                                    ? "text-destructive"
+                                    : "text-amber-400"
+                                }`}
+                              >
+                                <Wifi className="w-2.5 h-2.5" />
+                                {connState}
+                                {diag?.rtt !== undefined && ` (${diag.rtt}ms)`}
+                              </span>
+                              {isSpeakingNow && (
+                                <span className="text-emerald-400 font-semibold flex items-center gap-0.5">
+                                  • <Volume2 className="w-2.5 h-2.5" /> Speaking
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {liveMic ? (
+                            <Mic className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <MicOff className="w-3.5 h-3.5 text-muted-foreground/60" />
+                          )}
+                          {liveVideo ? (
+                            <Video className="w-3.5 h-3.5 text-primary" />
+                          ) : (
+                            <VideoOff className="w-3.5 h-3.5 text-muted-foreground/60" />
+                          )}
+                          {liveScreen && <ScreenShare className="w-3.5 h-3.5 text-accent" />}
+                        </div>
+                      </div>
+
+                      {isHost && !isSelf && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/40">
+                          <Button
+                            size="sm"
+                            variant={isMuted ? "default" : "outline"}
+                            onClick={() => handleHostToggleParticipantMic(p.userId, !isMuted)}
+                            className="h-6 px-2 text-[10px] gap-1"
+                          >
+                            {isMuted ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+                            {isMuted ? "Allow Mic" : "Mute Mic"}
+                          </Button>
+
+                          <Button
+                            size="sm"
+                            variant={isScreenBlocked ? "default" : "outline"}
+                            onClick={() =>
+                              handleHostToggleParticipantScreenShare(p.userId, isScreenBlocked)
+                            }
+                            className="h-6 px-2 text-[10px] gap-1"
+                          >
+                            <ScreenShare className="w-3 h-3" />
+                            {isScreenBlocked ? "Allow Screen" : "Block Screen"}
+                          </Button>
+
+                          {(connState === "failed" || connState === "disconnected") && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => handleReconnectPeer(p.userId)}
+                              className="h-6 px-2 text-[10px] gap-1 text-amber-400"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              Retry
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: SPEAKER QUEUE (HOST ONLY) */}
           {activeTab === "queue" && isHost && (
             <div className="flex-1 p-3 overflow-y-auto space-y-3">
               <h4 className="text-xs font-bold text-foreground">
@@ -2094,6 +3401,88 @@ export default function VirtualClassroomRoom() {
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* CLASS DETAILS & ANNOUNCEMENT POPUP DIALOG (Mobile & Desktop) */}
+      <Dialog open={classInfoOpen} onOpenChange={setClassInfoOpen}>
+        <DialogContent className="glass-card border-border/80 max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold text-foreground flex items-center gap-2">
+              <Info className="w-4 h-4 text-primary shrink-0" />
+              <span className="truncate">{virtualClass.title}</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              {virtualClass.subject} • Host: {virtualClass.host?.name || "Verified Educator"}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs py-1">
+            {virtualClass.host_announcements && (
+              <div className="p-3 rounded-xl bg-primary/10 border border-primary/20 space-y-1">
+                <p className="font-semibold text-primary flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-accent" />
+                  Host Announcement
+                </p>
+                <p className="text-foreground leading-relaxed">{virtualClass.host_announcements}</p>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="p-2.5 rounded-lg bg-secondary/50 border border-border/40">
+                <p className="text-[10px] text-muted-foreground">Participants</p>
+                <p className="font-bold text-foreground mt-0.5">
+                  {attendeeCount} / {virtualClass.max_capacity}
+                </p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-secondary/50 border border-border/40">
+                <p className="text-[10px] text-muted-foreground">Status</p>
+                <p className="font-bold text-foreground mt-0.5 uppercase">
+                  {virtualClass.status}
+                </p>
+              </div>
+            </div>
+            {virtualClass.presentation_slides_url && (
+              <div className="pt-1">
+                {sharedSlideIsImage ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setClassInfoOpen(false);
+                      setLightboxContent({
+                        type: "image",
+                        src: virtualClass.presentation_slides_url!,
+                        title: `${virtualClass.title} — Shared Slide / Image`,
+                      });
+                    }}
+                    className="w-full text-xs gap-1.5"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    Open Shared Slide in Lightbox
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="outline" asChild className="w-full text-xs gap-1.5">
+                    <a href={virtualClass.presentation_slides_url} target="_blank" rel="noopener noreferrer">
+                      <Download className="w-3.5 h-3.5" />
+                      Download Shared Class Notes
+                    </a>
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button size="sm" onClick={() => setClassInfoOpen(false)} className="text-xs">
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* REUSABLE SHARED CONTENT ZOOM / ENLARGE LIGHTBOX */}
+      <SharedContentLightbox
+        open={Boolean(lightboxContent)}
+        content={lightboxContent}
+        onClose={() => setLightboxContent(null)}
+      />
     </div>
   );
 }

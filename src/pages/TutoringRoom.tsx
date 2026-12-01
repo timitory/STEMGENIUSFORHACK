@@ -8,14 +8,31 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { 
-  Mic, MicOff, Video, VideoOff, ScreenShare, PhoneOff, MessageSquare, 
+  Mic, MicOff, Video, VideoOff, ScreenShare, MonitorUp, PhoneOff, MessageSquare, 
   PenTool, Eraser, Trash2, Send, Clock, Star, ShieldCheck, Users, 
-  Maximize2, Sparkles, BookOpen, CheckCircle2, Loader2, ArrowLeft
+  Maximize2, Sparkles, BookOpen, CheckCircle2, Loader2, ArrowLeft,
+  Image as ImageIcon, PlusCircle
 } from "lucide-react";
 import { toast } from "sonner";
 import { submitTutorReview } from "@/lib/tutorService";
-import { createPeerConnection } from "@/lib/webrtcService";
-import { fetchIceServers, type IceServerConfig } from "@/lib/webrtcService";
+import {
+  createPeerConnection,
+  fetchIceServers,
+  captureScreenShareStream,
+  syncPeerSendersAndRenegotiate,
+  type IceServerConfig,
+} from "@/lib/webrtcService";
+import {
+  syncServerTimeOffset,
+  getSyncedNowMs,
+  computeSessionCountdown,
+  formatCountdownDuration,
+  type SessionCountdownState,
+} from "@/lib/classroomTiming";
+import {
+  SharedContentLightbox,
+  type SharedLightboxContent,
+} from "@/components/classroom/SharedContentLightbox";
 
 interface ChatMessage {
   id: string;
@@ -23,6 +40,8 @@ interface ChatMessage {
   senderId: string;
   text: string;
   time: string;
+  imageUrl?: string;
+  imageName?: string;
 }
 
 export default function TutoringRoom() {
@@ -69,9 +88,18 @@ export default function TutoringRoom() {
   const [brushSize, setBrushSize] = useState(3);
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
 
-  // Session timer
-  const [secondsRemaining, setSecondsRemaining] = useState(3600);
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  // Shared content enlargement lightbox & image sharing
+  const [lightboxContent, setLightboxContent] = useState<SharedLightboxContent | null>(null);
+  const [remoteScreenSharing, setRemoteScreenSharing] = useState(false);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const chatImageInputRef = useRef<HTMLInputElement>(null);
+
+  // Authoritative persistent session timer
+  const [isTutor, setIsTutor] = useState(false);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [countdown, setCountdown] = useState<SessionCountdownState | null>(null);
+  const [isExtendingSession, setIsExtendingSession] = useState(false);
+  const autoCompletedRef = useRef(false);
 
   // Post-session review modal
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
@@ -92,7 +120,6 @@ export default function TutoringRoom() {
 
     return () => {
       cleanupMedia();
-      if (timerRef.current) clearInterval(timerRef.current);
     };
   }, [roomId]);
 
@@ -159,65 +186,93 @@ export default function TutoringRoom() {
     const activeAudioTrack = localStreamRef.current?.getAudioTracks()[0] || null;
     const activeAudioStream = localStreamRef.current;
 
-    let needsRenegotiation = false;
-
-    const videoSender = pc
-      .getSenders()
-      .find((s) => s.track?.kind === "video" || (!s.track && pc.getTransceivers().some((t) => t.sender === s && t.receiver.track.kind === "video")));
-    if (videoSender) {
-      await videoSender.replaceTrack(activeVideoTrack).catch(console.warn);
-    } else if (activeVideoTrack && activeVideoStream) {
-      pc.addTrack(activeVideoTrack, activeVideoStream);
-      needsRenegotiation = true;
-    }
-
-    const audioSender = pc
-      .getSenders()
-      .find((s) => s.track?.kind === "audio" || (!s.track && pc.getTransceivers().some((t) => t.sender === s && t.receiver.track.kind === "audio")));
-    if (audioSender) {
-      await audioSender.replaceTrack(activeAudioTrack).catch(console.warn);
-    } else if (activeAudioTrack && activeAudioStream) {
-      pc.addTrack(activeAudioTrack, activeAudioStream);
-      needsRenegotiation = true;
-    }
-
-    if (
-      needsRenegotiation &&
-      pc.signalingState === "stable" &&
-      user?.id &&
-      remoteUserIdRef.current &&
-      channelRef.current
-    ) {
-      try {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        channelRef.current.send({
-          type: "broadcast",
-          event: "tutoring_offer",
-          payload: {
-            from: user.id,
-            to: remoteUserIdRef.current,
-            name: profile?.name || "Participant",
-            sdp: offer,
-          },
-        });
-      } catch (err) {
-        console.warn("[TutoringRoom] Renegotiation failed:", err);
-      }
-    }
+    await syncPeerSendersAndRenegotiate(pc, {
+      videoTrack: activeVideoTrack,
+      videoStream: activeVideoStream,
+      audioTrack: activeAudioTrack,
+      audioStream: activeAudioStream,
+      onRenegotiate: async () => {
+        if (!user?.id || !remoteUserIdRef.current || !channelRef.current) return;
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          channelRef.current.send({
+            type: "broadcast",
+            event: "tutoring_offer",
+            payload: {
+              from: user.id,
+              to: remoteUserIdRef.current,
+              name: profile?.name || "Participant",
+              sdp: offer,
+            },
+          });
+        } catch (err) {
+          console.warn("[TutoringRoom] Renegotiation failed:", err);
+        }
+      },
+    });
   };
 
   const initializeRoom = async (userId: string) => {
     try {
       setLoading(true);
 
-      const [profileRes, bookingRes] = await Promise.all([
+      const [offset, profileRes, bookingRes] = await Promise.all([
+        syncServerTimeOffset(),
         supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
         supabase.from("tutor_bookings").select("*, tutor_profiles(*, profiles:user_id(name))").eq("room_id", roomId).maybeSingle(),
       ]);
 
+      setServerOffsetMs(offset);
       if (profileRes.data) setProfile(profileRes.data);
-      if (bookingRes.data) setBooking(bookingRes.data);
+
+      const bookingData = bookingRes.data as any;
+      if (bookingData) {
+        const tutorUserId = bookingData.tutor_profiles?.user_id;
+        if (bookingData.student_id !== userId && tutorUserId !== userId) {
+          toast.error("You are not authorized to enter this tutoring room.");
+          navigate("/tutors");
+          return;
+        }
+        setIsTutor(tutorUserId === userId);
+        setBooking(bookingData);
+
+        const initialCountdown = computeSessionCountdown({
+          scheduledStart: bookingData.scheduled_start,
+          scheduledEnd: bookingData.scheduled_end,
+          durationMinutes: bookingData.duration_minutes,
+          status: bookingData.status,
+          endedAt: bookingData.ended_at,
+          serverOffsetMs: offset,
+        });
+        setCountdown(initialCountdown);
+
+        // Do not start media or reopen if session is already completed, cancelled, or expired
+        if (initialCountdown.phase === "ended" || initialCountdown.phase === "cancelled") {
+          setLoading(false);
+          return;
+        }
+
+        // Record actual start timestamp once when entering an active scheduled booking
+        if (initialCountdown.phase === "active" && bookingData.status === "scheduled") {
+          const startedAtIso = bookingData.started_at || new Date(getSyncedNowMs(offset)).toISOString();
+          supabase
+            .from("tutor_bookings")
+            .update({
+              status: "in_progress",
+              started_at: startedAtIso,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", bookingData.id)
+            .then(({ error }) => {
+              if (!error) {
+                setBooking((prev: any) =>
+                  prev ? { ...prev, status: "in_progress", started_at: startedAtIso } : prev
+                );
+              }
+            });
+        }
+      }
 
       // Start local webcam stream
       await startCameraStream();
@@ -255,10 +310,14 @@ export default function TutoringRoom() {
                 remoteStreamRef.current.addTrack(t);
               }
             });
-            if (remoteVideoRef.current) {
-              remoteVideoRef.current.srcObject = remoteStreamRef.current;
-              remoteVideoRef.current.play().catch(() => {});
-            }
+            const attachAndPlayRemote = () => {
+              if (remoteVideoRef.current) {
+                remoteVideoRef.current.srcObject = remoteStreamRef.current;
+                remoteVideoRef.current.play().catch(() => {});
+              }
+            };
+            attachAndPlayRemote();
+            track.addEventListener("unmute", attachAndPlayRemote);
             setRemoteConnected(true);
             if (peerName) setRemoteName(peerName);
           },
@@ -293,6 +352,34 @@ export default function TutoringRoom() {
         })
         .on("broadcast", { event: "whiteboard_clear" }, () => {
           clearCanvasLocal();
+        })
+        .on("broadcast", { event: "tutoring_screen_share" }, ({ payload }) => {
+          if (payload.from !== userId) {
+            setRemoteScreenSharing(Boolean(payload.isSharing));
+          }
+        })
+        .on("broadcast", { event: "session_extended" }, ({ payload }) => {
+          setBooking((prev: any) =>
+            prev
+              ? {
+                  ...prev,
+                  scheduled_end: payload.scheduledEnd,
+                  duration_minutes: payload.durationMinutes,
+                }
+              : prev
+          );
+          toast.info(`Tutor extended the lesson by +${payload.addedMinutes} minutes.`);
+        })
+        .on("broadcast", { event: "session_ended" }, () => {
+          setBooking((prev: any) =>
+            prev
+              ? {
+                  ...prev,
+                  status: "completed",
+                  ended_at: new Date().toISOString(),
+                }
+              : prev
+          );
         })
         // ── WebRTC signalling ─────────────────────────────────────────────────
         .on("broadcast", { event: "tutoring_offer" }, async ({ payload }) => {
@@ -370,11 +457,6 @@ export default function TutoringRoom() {
             });
           }
         });
-
-      // Start session countdown
-      timerRef.current = setInterval(() => {
-        setSecondsRemaining((prev) => (prev > 0 ? prev - 1 : 0));
-      }, 1000);
     } catch (err) {
       console.error("Room init error:", err);
       toast.error("Could not initialize classroom session");
@@ -382,6 +464,112 @@ export default function TutoringRoom() {
       setLoading(false);
     }
   };
+
+  // Subscribe to booking updates via Postgres Changes so extensions/completion sync across tutor & student
+  useEffect(() => {
+    if (!booking?.id) return;
+
+    const bookingChannel = supabase
+      .channel(`tutor-booking-sync-${booking.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "tutor_bookings",
+          filter: `id=eq.${booking.id}`,
+        },
+        (payload) => {
+          setBooking((prev: any) => (prev ? { ...prev, ...(payload.new as any) } : prev));
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(bookingChannel);
+    };
+  }, [booking?.id]);
+
+  // Persistent authoritative countdown timer derived strictly from booking timestamps & server clock
+  useEffect(() => {
+    if (!booking?.scheduled_start) return;
+
+    const recalc = () => {
+      const next = computeSessionCountdown({
+        scheduledStart: booking.scheduled_start,
+        scheduledEnd: booking.scheduled_end,
+        durationMinutes: booking.duration_minutes,
+        status: booking.status,
+        endedAt: booking.ended_at,
+        serverOffsetMs,
+      });
+      setCountdown(next);
+
+      if (
+        next.phase === "ended" &&
+        booking.status !== "completed" &&
+        booking.status !== "cancelled" &&
+        !autoCompletedRef.current
+      ) {
+        autoCompletedRef.current = true;
+        const endedIso = new Date(next.endMs).toISOString();
+        supabase
+          .from("tutor_bookings")
+          .update({
+            status: "completed",
+            ended_at: endedIso,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", booking.id)
+          .then(({ error }) => {
+            if (!error) {
+              setBooking((prev: any) =>
+                prev ? { ...prev, status: "completed", ended_at: endedIso } : prev
+              );
+            }
+          });
+        channelRef.current?.send({
+          type: "broadcast",
+          event: "session_ended",
+          payload: {},
+        });
+        cleanupMedia();
+        toast.info("Scheduled tutoring session has ended.");
+        if (user && booking.student_id === user.id) {
+          setReviewModalOpen(true);
+        }
+      }
+    };
+
+    recalc();
+    const interval = setInterval(recalc, 1000);
+    const onRefreshClock = () => {
+      syncServerTimeOffset(true)
+        .then((off) => setServerOffsetMs(off))
+        .catch(() => {});
+      recalc();
+    };
+
+    window.addEventListener("focus", onRefreshClock);
+    window.addEventListener("online", onRefreshClock);
+    document.addEventListener("visibilitychange", onRefreshClock);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", onRefreshClock);
+      window.removeEventListener("online", onRefreshClock);
+      document.removeEventListener("visibilitychange", onRefreshClock);
+    };
+  }, [
+    booking?.id,
+    booking?.scheduled_start,
+    booking?.scheduled_end,
+    booking?.duration_minutes,
+    booking?.status,
+    booking?.ended_at,
+    serverOffsetMs,
+    user?.id,
+  ]);
 
   const startCameraStream = async () => {
     let stream: MediaStream | null = null;
@@ -516,10 +704,12 @@ export default function TutoringRoom() {
   };
 
   const stopTutoringScreenShare = async () => {
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach((t) => t.stop());
-      screenStreamRef.current = null;
-    }
+    if (!screenStreamRef.current) return;
+    screenStreamRef.current.getTracks().forEach((t) => {
+      t.onended = null;
+      t.stop();
+    });
+    screenStreamRef.current = null;
     setIsScreenSharing(false);
     await syncTutoringTracks(false);
 
@@ -529,6 +719,11 @@ export default function TutoringRoom() {
         localVideoRef.current.play().catch(() => {});
       }
     }
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "tutoring_screen_share",
+      payload: { from: user?.id, isSharing: false },
+    });
     toast.info("Screen sharing ended");
   };
 
@@ -537,7 +732,7 @@ export default function TutoringRoom() {
       await stopTutoringScreenShare();
     } else {
       try {
-        const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        const screenStream = await captureScreenShareStream();
         screenStreamRef.current = screenStream;
         const screenTrack = screenStream.getVideoTracks()[0];
         setIsScreenSharing(true);
@@ -547,17 +742,120 @@ export default function TutoringRoom() {
           localVideoRef.current.play().catch(() => {});
         }
         await syncTutoringTracks(true);
+        channelRef.current?.send({
+          type: "broadcast",
+          event: "tutoring_screen_share",
+          payload: { from: user?.id, isSharing: true },
+        });
 
-        screenTrack.onended = () => {
-          stopTutoringScreenShare();
-        };
+        if (screenTrack) {
+          screenTrack.onended = () => {
+            void stopTutoringScreenShare();
+          };
+        }
         toast.success("Screen sharing started");
-      } catch (err: any) {
-        if (err.name !== "NotAllowedError") {
-          toast.error("Screen share failed: " + (err.message || "Unknown error"));
+      } catch (err: unknown) {
+        const errorObj = err as { name?: string; message?: string };
+        if (errorObj?.name === "ScreenShareUnsupportedError") {
+          toast.error(errorObj.message || "Screen sharing is unsupported on this mobile browser.", {
+            duration: 6000,
+          });
+        } else if (errorObj?.name !== "NotAllowedError" && errorObj?.name !== "AbortError") {
+          toast.error("Screen share failed: " + (errorObj?.message || "Unknown error"));
         }
       }
     }
+  };
+
+  const handleExtendTutoringSession = async (addedMinutes: number = 15) => {
+    if (!booking || !isTutor || isExtendingSession) return;
+    setIsExtendingSession(true);
+    try {
+      const baseEndMs = booking.scheduled_end
+        ? new Date(booking.scheduled_end).getTime()
+        : new Date(booking.scheduled_start).getTime() + (booking.duration_minutes || 60) * 60_000;
+      const newEndIso = new Date(baseEndMs + addedMinutes * 60_000).toISOString();
+      const newDuration = (booking.duration_minutes || 60) + addedMinutes;
+
+      const { error } = await supabase
+        .from("tutor_bookings")
+        .update({
+          scheduled_end: newEndIso,
+          duration_minutes: newDuration,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", booking.id);
+
+      if (error) {
+        toast.error("Failed to extend lesson time");
+        return;
+      }
+
+      setBooking((prev: any) =>
+        prev ? { ...prev, scheduled_end: newEndIso, duration_minutes: newDuration } : prev
+      );
+      channelRef.current?.send({
+        type: "broadcast",
+        event: "session_extended",
+        payload: { addedMinutes, scheduledEnd: newEndIso, durationMinutes: newDuration },
+      });
+      toast.success(`Extended session by +${addedMinutes} minutes`);
+    } finally {
+      setIsExtendingSession(false);
+    }
+  };
+
+  const handleUploadLessonImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !user || !roomId) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please select an image file (PNG, JPG, WebP, GIF).");
+      return;
+    }
+    setIsUploadingImage(true);
+    try {
+      const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const filePath = `tutoring_${roomId}/${Date.now()}_${cleanName}`;
+      const { error: uploadErr } = await supabase.storage
+        .from("class-resources")
+        .upload(filePath, file, { contentType: file.type, upsert: false });
+      if (uploadErr) throw uploadErr;
+
+      const { data: pubData } = supabase.storage.from("class-resources").getPublicUrl(filePath);
+      const msgPayload: ChatMessage = {
+        id: Math.random().toString(36).substring(2, 9),
+        senderName: profile?.name || "Participant",
+        senderId: user.id,
+        text: `Shared an image: ${file.name}`,
+        imageUrl: pubData.publicUrl,
+        imageName: file.name,
+        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+      setMessages((prev) => [...prev, msgPayload]);
+      await channelRef.current?.send({
+        type: "broadcast",
+        event: "chat_message",
+        payload: msgPayload,
+      });
+      toast.success("Image shared in lesson chat!");
+    } catch (err: any) {
+      toast.error("Image upload failed: " + (err.message || "Unknown error"));
+    } finally {
+      setIsUploadingImage(false);
+      if (chatImageInputRef.current) chatImageInputRef.current.value = "";
+    }
+  };
+
+  const handleEnlargeWhiteboard = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const dataUrl = canvas.toDataURL("image/png");
+    setLightboxContent({
+      type: "image",
+      src: dataUrl,
+      title: `${booking?.subject || "Lesson"} — Whiteboard View`,
+      subtitle: "Zoom & pan to inspect diagrams and equations",
+    });
   };
 
   const handleSendMessage = async () => {
@@ -716,12 +1014,6 @@ export default function TutoringRoom() {
     }
   };
 
-  const formatTimer = (secs: number) => {
-    const mins = Math.floor(secs / 60);
-    const remainder = secs % 60;
-    return `${mins.toString().padStart(2, "0")}:${remainder.toString().padStart(2, "0")}`;
-  };
-
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
@@ -733,9 +1025,53 @@ export default function TutoringRoom() {
     );
   }
 
+  const isSessionEnded = countdown?.phase === "ended" || countdown?.phase === "cancelled";
+
   return (
     <div className="min-h-screen bg-background flex flex-col overflow-hidden">
-      {/* Room Header */}
+      {isSessionEnded ? (
+        <div className="flex-1 flex items-center justify-center p-6">
+          <Card className="glass-card border-border/80 max-w-md w-full p-6 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-primary/15 text-primary flex items-center justify-center mx-auto">
+              <Clock className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-lg font-bold text-foreground">
+                {countdown?.phase === "cancelled"
+                  ? "Tutoring Session Cancelled"
+                  : "Tutoring Session Ended"}
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                {booking?.subject || "1-on-1 Tutoring"} with{" "}
+                {booking?.tutor_profiles?.profiles?.name || remoteName || "your tutor"} has{" "}
+                {countdown?.phase === "cancelled" ? "been cancelled" : "concluded"}.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+              {!isTutor && countdown?.phase !== "cancelled" && (
+                <Button
+                  size="sm"
+                  onClick={() => setReviewModalOpen(true)}
+                  className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs"
+                >
+                  <Star className="w-3.5 h-3.5 mr-1.5" />
+                  Rate Session
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => navigate("/tutors")}
+                className="text-xs"
+              >
+                Back to Tutoring Hub
+              </Button>
+            </div>
+          </Card>
+        </div>
+      ) : (
+        <>
+          {/* Room Header */}
       <header className="h-16 border-b border-border/60 bg-background/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-3">
           <Button
@@ -760,9 +1096,42 @@ export default function TutoringRoom() {
         </div>
 
         {/* Center Countdown Timer */}
-        <div className="flex items-center gap-2 bg-secondary/60 px-3 py-1.5 rounded-full border border-border/50 text-xs font-mono font-bold text-foreground">
-          <Clock className="w-3.5 h-3.5 text-accent" />
-          <span>{formatTimer(secondsRemaining)} remaining</span>
+        <div className="flex items-center gap-2">
+          <div
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-mono font-bold ${
+              countdown?.phase === "active" && countdown.seconds <= 300
+                ? "bg-amber-500/15 border-amber-500/40 text-amber-400"
+                : countdown?.phase === "upcoming"
+                ? "bg-primary/10 border-primary/30 text-primary"
+                : "bg-secondary/60 border-border/50 text-foreground"
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5 text-accent" />
+            <span>
+              {countdown
+                ? countdown.phase === "upcoming"
+                  ? `Starts in ${formatCountdownDuration(countdown.seconds)}`
+                  : countdown.phase === "active"
+                  ? `${formatCountdownDuration(countdown.seconds)} remaining`
+                  : countdown.phase === "cancelled"
+                  ? "Cancelled"
+                  : "00:00 remaining"
+                : "Session Active"}
+            </span>
+          </div>
+          {isTutor && booking && !isSessionEnded && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isExtendingSession}
+              onClick={() => void handleExtendTutoringSession(15)}
+              className="h-7 px-2.5 text-[11px] gap-1"
+              title="Extend session by 15 minutes"
+            >
+              <PlusCircle className="w-3 h-3" />
+              +15m
+            </Button>
+          )}
         </div>
 
         {/* Connection Diagnostics */}
@@ -866,14 +1235,25 @@ export default function TutoringRoom() {
                   </Button>
                 </div>
 
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={handleClearWhiteboard}
-                  className="h-7 text-xs text-muted-foreground hover:text-destructive"
-                >
-                  <Trash2 className="w-3 h-3 mr-1" /> Clear
-                </Button>
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={handleEnlargeWhiteboard}
+                    className="h-7 text-xs text-muted-foreground hover:text-foreground"
+                    title="Enlarge & zoom whiteboard"
+                  >
+                    <Maximize2 className="w-3 h-3 mr-1" /> Enlarge
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={handleClearWhiteboard}
+                    className="h-7 text-xs text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 className="w-3 h-3 mr-1" /> Clear
+                  </Button>
+                </div>
               </div>
 
               {/* Drawing Canvas */}
@@ -907,13 +1287,13 @@ export default function TutoringRoom() {
           {/* Video Streams & Media Bar */}
           <div className="h-44 sm:h-52 shrink-0 flex gap-3 overflow-x-auto">
             {/* Local Video */}
-            <div className="w-56 sm:w-72 bg-secondary/60 rounded-xl border border-border/50 relative overflow-hidden shrink-0 flex items-center justify-center">
+            <div className="w-56 sm:w-72 bg-secondary/60 rounded-xl border border-border/50 relative overflow-hidden shrink-0 flex items-center justify-center group">
               <video
                 ref={localVideoRef}
                 autoPlay
                 playsInline
                 muted
-                className={`w-full h-full object-cover ${isVideoOff && !isScreenSharing ? "hidden" : "block"}`}
+                className={`w-full h-full ${isScreenSharing ? "object-contain bg-black" : "object-cover"} ${isVideoOff && !isScreenSharing ? "hidden" : "block"}`}
               />
               {isVideoOff && !isScreenSharing && (
                 <div className="text-center text-xs text-muted-foreground">
@@ -921,19 +1301,45 @@ export default function TutoringRoom() {
                   Camera Off
                 </div>
               )}
+              {isScreenSharing && (
+                <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-primary/90 text-[10px] font-medium text-primary-foreground flex items-center gap-1">
+                  <MonitorUp className="w-3 h-3" />
+                  Sharing Screen
+                </div>
+              )}
+              {isScreenSharing && screenStreamRef.current && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    setLightboxContent({
+                      type: "stream",
+                      stream: screenStreamRef.current!,
+                      title: `${profile?.name || "Your"} Shared Screen`,
+                      subtitle: "Live Screen Share",
+                    })
+                  }
+                  className="absolute top-2 right-2 h-7 px-2 text-[11px] bg-black/70 hover:bg-black/90 text-white border border-white/15"
+                  title="Enlarge shared screen"
+                >
+                  <Maximize2 className="w-3 h-3 mr-1" />
+                  Enlarge
+                </Button>
+              )}
               <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/60 backdrop-blur-sm text-[10px] text-white">
                 You ({profile?.name || "Participant"})
               </div>
             </div>
 
             {/* Remote Peer — real WebRTC stream */}
-            <div className="flex-1 min-w-[200px] bg-secondary/40 rounded-xl border border-border/50 relative flex items-center justify-center overflow-hidden">
+            <div className="flex-1 min-w-[200px] bg-secondary/40 rounded-xl border border-border/50 relative flex items-center justify-center overflow-hidden group">
               {remoteConnected ? (
                 <video
                   ref={remoteVideoRef}
                   autoPlay
                   playsInline
-                  className="w-full h-full object-cover"
+                  className={`w-full h-full ${remoteScreenSharing ? "object-contain bg-black" : "object-cover"}`}
                 />
               ) : (
                 <div className="text-center space-y-1">
@@ -945,6 +1351,34 @@ export default function TutoringRoom() {
                   </p>
                   <span className="text-[10px] text-muted-foreground">Waiting for connection…</span>
                 </div>
+              )}
+              {remoteConnected && remoteScreenSharing && (
+                <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-emerald-600/90 text-[10px] font-medium text-white flex items-center gap-1">
+                  <MonitorUp className="w-3 h-3" />
+                  {remoteName || "Peer"} is sharing screen
+                </div>
+              )}
+              {remoteConnected && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    setLightboxContent({
+                      type: "stream",
+                      stream: remoteStreamRef.current,
+                      title: remoteScreenSharing
+                        ? `${remoteName || "Peer"} — Shared Screen`
+                        : `${remoteName || "Peer"} — Live Video`,
+                      subtitle: remoteScreenSharing ? "Live Screen Share" : "Live Classroom Video",
+                    })
+                  }
+                  className="absolute top-2 right-2 h-7 px-2 text-[11px] bg-black/70 hover:bg-black/90 text-white border border-white/15"
+                  title="Enlarge view"
+                >
+                  <Maximize2 className="w-3 h-3 mr-1" />
+                  Enlarge
+                </Button>
               )}
               <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/60 backdrop-blur-sm text-[10px] text-white">
                 {remoteConnected ? (remoteName || "Remote") : "Not Connected"}
@@ -1021,7 +1455,40 @@ export default function TutoringRoom() {
                           : "bg-secondary text-foreground text-left border border-border/40"
                       }`}
                     >
-                      {msg.text}
+                      {msg.imageUrl && (
+                        <div className="relative mb-1.5 group">
+                          <img
+                            src={msg.imageUrl}
+                            alt={msg.imageName || "Shared image"}
+                            onClick={() =>
+                              setLightboxContent({
+                                type: "image",
+                                src: msg.imageUrl!,
+                                title: msg.imageName || "Shared Lesson Image",
+                                subtitle: `Shared by ${msg.senderName}`,
+                              })
+                            }
+                            className="max-h-44 rounded-lg object-contain bg-black/30 cursor-pointer"
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              setLightboxContent({
+                                type: "image",
+                                src: msg.imageUrl!,
+                                title: msg.imageName || "Shared Lesson Image",
+                                subtitle: `Shared by ${msg.senderName}`,
+                              })
+                            }
+                            className="mt-1 h-6 px-2 text-[10px] bg-black/60 hover:bg-black/80 text-white"
+                          >
+                            <Maximize2 className="w-3 h-3 mr-1" /> Enlarge
+                          </Button>
+                        </div>
+                      )}
+                      {msg.text && <span>{msg.text}</span>}
                     </div>
                   </div>
                 ))
@@ -1031,6 +1498,28 @@ export default function TutoringRoom() {
 
             {/* Chat Input */}
             <div className="p-2.5 border-t border-border/40 flex items-center gap-2">
+              <input
+                ref={chatImageInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleUploadLessonImage}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isUploadingImage}
+                onClick={() => chatImageInputRef.current?.click()}
+                className="h-9 w-9 p-0 shrink-0 border-border/50"
+                title="Share image in lesson chat"
+              >
+                {isUploadingImage ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ImageIcon className="w-3.5 h-3.5" />
+                )}
+              </Button>
               <Input
                 placeholder="Type message or formula..."
                 value={newMessage}
@@ -1049,6 +1538,8 @@ export default function TutoringRoom() {
           </Card>
         </div>
       </main>
+        </>
+      )}
 
       {/* POST-SESSION RATING MODAL */}
       <Dialog open={reviewModalOpen} onOpenChange={setReviewModalOpen}>
@@ -1111,6 +1602,12 @@ export default function TutoringRoom() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <SharedContentLightbox
+        open={Boolean(lightboxContent)}
+        content={lightboxContent}
+        onClose={() => setLightboxContent(null)}
+      />
     </div>
   );
 }

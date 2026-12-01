@@ -381,6 +381,87 @@ export async function updateClassStatus(classId: string, status: 'scheduled' | '
 }
 
 /**
+ * Extend a live virtual class's authoritative duration / end timestamp.
+ * Gracefully handles schemas before and after the `scheduled_end` migration.
+ */
+export async function extendVirtualClassSession(
+  classId: string,
+  newDurationMinutes: number,
+  newScheduledEndIso: string
+): Promise<boolean> {
+  const { error } = await supabase
+    .from("virtual_classes")
+    .update({
+      duration_minutes: newDurationMinutes,
+      scheduled_end: newScheduledEndIso,
+      updated_at: new Date().toISOString(),
+    } as any)
+    .eq("id", classId);
+
+  if (!error) return true;
+
+  // Fallback if `scheduled_end` column has not yet been migrated
+  const { error: fallbackErr } = await supabase
+    .from("virtual_classes")
+    .update({
+      duration_minutes: newDurationMinutes,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", classId);
+
+  if (fallbackErr) {
+    console.error("Error extending virtual class:", fallbackErr);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Persist host media permissions for a virtual class when migration columns are available.
+ */
+export async function updateVirtualClassMediaPermissions(
+  classId: string,
+  permissions: {
+    allow_participant_screen_share?: boolean;
+    muted_participant_ids?: string[];
+    blocked_screen_share_ids?: string[];
+  }
+): Promise<void> {
+  try {
+    await supabase
+      .from("virtual_classes")
+      .update({
+        ...permissions,
+        updated_at: new Date().toISOString(),
+      } as any)
+      .eq("id", classId);
+  } catch {
+    // Non-fatal if migration columns aren't deployed yet; Realtime broadcast keeps active peers synced
+  }
+}
+
+/**
+ * Fetch the current user's hand-raise / speaking approval status for persistence across refreshes.
+ */
+export async function fetchUserHandRaiseStatus(
+  classId: string,
+  userId: string
+): Promise<ClassHandRaise | null> {
+  const { data, error } = await supabase
+    .from("class_hand_raises")
+    .select("*")
+    .eq("class_id", classId)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (error) {
+    console.warn("Could not check hand-raise status:", error);
+    return null;
+  }
+  return data as unknown as ClassHandRaise | null;
+}
+
+/**
  * Complete a class session and register recording in ready status
  */
 export async function endClassAndGenerateRecording(

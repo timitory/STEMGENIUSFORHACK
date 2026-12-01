@@ -688,6 +688,7 @@ export default function UniversityPastQuestions() {
         collection={activeCollection}
         initialDocType={initialPdfDoc}
         isOpen={pdfReaderOpen}
+        isPremium={Boolean(profile?.is_premium)}
         onClose={() => {
           setPdfReaderOpen(false);
           setActiveCollection(null);

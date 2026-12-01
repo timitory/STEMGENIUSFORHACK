@@ -12,6 +12,7 @@ export interface VirtualClass {
   exam_type_id: string | null;
   institution_id: string | null;
   scheduled_start: string;
+  scheduled_end?: string | null;
   duration_minutes: number;
   max_capacity: number;
   access_type: 'public' | 'registered_only' | 'private';
@@ -19,6 +20,9 @@ export interface VirtualClass {
   is_waiting_room_enabled: boolean;
   meeting_format: 'webinar' | 'interactive_meeting';
   is_recording_enabled: boolean;
+  allow_participant_screen_share?: boolean;
+  muted_participant_ids?: string[];
+  blocked_screen_share_ids?: string[];
   status: 'scheduled' | 'live' | 'ended' | 'cancelled';
   actual_started_at: string | null;
   actual_ended_at: string | null;

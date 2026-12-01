@@ -343,3 +343,152 @@ export function createMeetingRecordingStream(
     return { stream: new MediaStream(tracks), audioContext: null };
   }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Cross-Device Screen Capture & Sender Renegotiation Helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Checks whether the current browser exposes screen/display capture.
+ * iOS Safari and most mobile WebViews currently do not support getDisplayMedia.
+ */
+export function isScreenShareSupported(): boolean {
+  return Boolean(
+    typeof navigator !== "undefined" &&
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getDisplayMedia === "function"
+  );
+}
+
+/**
+ * Captures the user's screen/tab/window with progressive constraint fallbacks so
+ * Android Chrome and stricter mobile/desktop browsers do not fail on cursor/audio hints.
+ */
+export async function captureScreenShareStream(): Promise<MediaStream> {
+  if (!isScreenShareSupported()) {
+    const err = new Error(
+      "Screen sharing is not supported by this mobile browser. On iOS/iPadOS or in-app browsers, share an image or class notes instead, or join from desktop/Android Chrome."
+    );
+    err.name = "ScreenShareUnsupportedError";
+    throw err;
+  }
+
+  const constraintAttempts: DisplayMediaStreamOptions[] = [
+    {
+      video: {
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        frameRate: { ideal: 15, max: 30 },
+      },
+      audio: true,
+    },
+    {
+      video: { frameRate: { ideal: 15, max: 30 } },
+      audio: false,
+    },
+    {
+      video: true,
+    },
+  ];
+
+  let lastError: unknown = null;
+  for (let i = 0; i < constraintAttempts.length; i++) {
+    try {
+      return await navigator.mediaDevices.getDisplayMedia(constraintAttempts[i]);
+    } catch (err) {
+      lastError = err;
+      const errName = (err as { name?: string } | null)?.name;
+      // Do not re-open the OS share picker if the user explicitly cancelled or denied permission
+      if (errName === "NotAllowedError" || errName === "AbortError" || errName === "PermissionDeniedError") {
+        throw err;
+      }
+      // Retry simpler constraints on TypeError / OverconstrainedError / NotSupportedError / InvalidAccessError
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Could not capture screen share stream");
+}
+
+/**
+ * Synchronizes local audio/video/screen tracks onto an RTCPeerConnection.
+ * Crucially upgrades receive-only transceivers (`recvonly`/`inactive`) to `sendrecv`
+ * and triggers SDP renegotiation so participants who initially joined camera-off
+ * can publish camera or screen-share video mid-session.
+ */
+export async function syncPeerSendersAndRenegotiate(
+  pc: RTCPeerConnection,
+  opts: {
+    videoTrack: MediaStreamTrack | null;
+    videoStream: MediaStream | null;
+    audioTrack: MediaStreamTrack | null;
+    audioStream: MediaStream | null;
+    onRenegotiate: () => Promise<void>;
+  }
+): Promise<void> {
+  if (pc.connectionState === "closed") return;
+
+  let needsRenegotiation = false;
+
+  const syncKind = async (
+    kind: "video" | "audio",
+    track: MediaStreamTrack | null,
+    stream: MediaStream | null
+  ) => {
+    const transceivers = pc.getTransceivers();
+    const matchedTransceiver = transceivers.find(
+      (t) =>
+        t.sender.track?.kind === kind ||
+        t.receiver.track?.kind === kind ||
+        t.mid !== null && t.sender.track === null && t.receiver.track?.kind === kind
+    );
+    const existingSender =
+      matchedTransceiver?.sender ??
+      pc.getSenders().find((s) => s.track?.kind === kind);
+
+    if (existingSender) {
+      await existingSender.replaceTrack(track).catch((err) => {
+        console.warn(`[WebRTC] replaceTrack(${kind}) failed:`, err);
+      });
+      if (
+        track &&
+        matchedTransceiver &&
+        matchedTransceiver.direction !== "sendrecv" &&
+        matchedTransceiver.direction !== "sendonly"
+      ) {
+        try {
+          matchedTransceiver.direction = "sendrecv";
+          needsRenegotiation = true;
+        } catch (err) {
+          console.warn(`[WebRTC] Could not upgrade ${kind} transceiver direction:`, err);
+        }
+      }
+    } else if (track && stream) {
+      pc.addTrack(track, stream);
+      needsRenegotiation = true;
+    }
+  };
+
+  await syncKind("video", opts.videoTrack, opts.videoStream);
+  await syncKind("audio", opts.audioTrack, opts.audioStream);
+
+  if (!needsRenegotiation) return;
+
+  if (pc.signalingState === "stable") {
+    await opts.onRenegotiate();
+  } else {
+    // Queue renegotiation for the moment the current SDP exchange returns to stable
+    const handleStateChange = () => {
+      if (pc.connectionState === "closed") {
+        pc.removeEventListener("signalingstatechange", handleStateChange);
+        return;
+      }
+      if (pc.signalingState === "stable") {
+        pc.removeEventListener("signalingstatechange", handleStateChange);
+        void opts.onRenegotiate();
+      }
+    };
+    pc.addEventListener("signalingstatechange", handleStateChange);
+  }
+}
