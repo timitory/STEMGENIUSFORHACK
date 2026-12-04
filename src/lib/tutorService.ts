@@ -155,6 +155,7 @@ export async function createLessonBooking(params: {
   topic?: string;
   sessionFormat: "one_to_one" | "group";
   isFree: boolean;
+  isInstant?: boolean;
   scheduledStart: string;
   durationMinutes: number;
   hourlyRate: number;
@@ -164,7 +165,7 @@ export async function createLessonBooking(params: {
   const refCode = "BK-" + Math.random().toString(36).substring(2, 8).toUpperCase();
   const roomId = "stem-tutoring-" + Math.random().toString(36).substring(2, 12);
 
-  const startDate = new Date(params.scheduledStart);
+  const startDate = params.isInstant ? new Date() : new Date(params.scheduledStart);
   const endDate = new Date(startDate.getTime() + params.durationMinutes * 60 * 1000);
 
   const amount = params.isFree ? 0 : Math.round((params.hourlyRate * params.durationMinutes) / 60);
@@ -181,6 +182,7 @@ export async function createLessonBooking(params: {
       topic: params.topic || null,
       session_format: params.sessionFormat,
       is_free: params.isFree,
+      is_instant: Boolean(params.isInstant),
       scheduled_start: startDate.toISOString(),
       scheduled_end: endDate.toISOString(),
       duration_minutes: params.durationMinutes,
@@ -188,7 +190,8 @@ export async function createLessonBooking(params: {
       platform_fee: platformFee,
       tutor_earnings: tutorEarnings,
       payment_status: params.isFree ? "free" : "pending",
-      status: params.isFree ? "scheduled" : "pending_payment",
+      status: params.isFree ? (params.isInstant ? "in_progress" : "scheduled") : "pending_payment",
+      started_at: params.isFree && params.isInstant ? startDate.toISOString() : null,
       room_id: roomId,
       student_notes: params.studentNotes || null,
     })

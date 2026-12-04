@@ -61,6 +61,7 @@ export interface TutorBooking {
   topic: string | null;
   session_format: 'one_to_one' | 'group';
   is_free: boolean;
+  is_instant?: boolean;
   scheduled_start: string;
   scheduled_end: string;
   duration_minutes: number;

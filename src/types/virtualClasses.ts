@@ -20,6 +20,7 @@ export interface VirtualClass {
   is_waiting_room_enabled: boolean;
   meeting_format: 'webinar' | 'interactive_meeting';
   is_recording_enabled: boolean;
+  is_instant?: boolean;
   allow_participant_screen_share?: boolean;
   muted_participant_ids?: string[];
   blocked_screen_share_ids?: string[];
@@ -126,6 +127,7 @@ export interface CreateClassData {
   passcode?: string;
   meetingFormat: 'webinar' | 'interactive_meeting';
   isRecordingEnabled: boolean;
+  isInstant?: boolean;
   hostAnnouncements?: string;
   preJoinQuestion?: string;
 }

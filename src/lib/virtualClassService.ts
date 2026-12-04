@@ -129,8 +129,11 @@ export async function createVirtualClass(
     .slice(0, 30);
   const roomId = `${cleanTitle}-${Math.random().toString(36).substring(2, 7)}`;
 
+  const startMs = new Date(data.scheduledStart).getTime();
+  const computedEndIso = new Date(startMs + data.durationMinutes * 60_000).toISOString();
+
   let newClass: any = null;
-  const insertPayload = {
+  const insertPayload: Record<string, any> = {
     room_id: roomId,
     host_id: hostId,
     title: data.title,
@@ -140,15 +143,18 @@ export async function createVirtualClass(
     exam_type_id: data.examTypeId || null,
     institution_id: data.institutionId || null,
     scheduled_start: data.scheduledStart,
+    scheduled_end: computedEndIso,
     duration_minutes: data.durationMinutes,
     max_capacity: data.maxCapacity,
     access_type: data.accessType,
     passcode: data.passcode?.trim() || null,
     meeting_format: data.meetingFormat,
     is_recording_enabled: data.isRecordingEnabled,
+    is_instant: Boolean(data.isInstant),
     host_announcements: data.hostAnnouncements || null,
     pre_join_question: data.preJoinQuestion?.trim() || null,
-    status: "scheduled",
+    status: data.isInstant ? "live" : "scheduled",
+    actual_started_at: data.isInstant ? data.scheduledStart : null,
   };
 
   const { data: inserted, error } = await supabase

@@ -135,6 +135,147 @@ export function computeSessionCountdown(params: {
   return { phase: "active", seconds: remainingSecs, startMs, endMs };
 }
 
+export const DURATION_PRESET_MINUTES = [30, 45, 60, 90] as const;
+export const VIRTUAL_CLASS_JOIN_WINDOW_MINUTES = 5;
+export const TUTOR_ROOM_JOIN_WINDOW_MINUTES = 8;
+
+export type JoinAccessReason =
+  | "instant"
+  | "live"
+  | "window_open"
+  | "host_bypass"
+  | "too_early"
+  | "ended"
+  | "cancelled";
+
+export interface JoinAccessEvaluation {
+  canJoin: boolean;
+  reason: JoinAccessReason;
+  msUntilWindowOpens: number;
+  msUntilStart: number;
+  unlocksAtMs: number;
+  startMs: number;
+  endMs: number;
+}
+
+/**
+ * Evaluates whether a user may enter a scheduled or instant classroom session.
+ * - Live Virtual Class participants: allowed starting 5 minutes before scheduled_start (unless instant/live).
+ * - Tutor Marketplace student & tutor: allowed starting 8 minutes before scheduled_start (unless instant/in_progress).
+ */
+export function evaluateJoinAccess(params: {
+  scheduledStart: string;
+  scheduledEnd?: string | null;
+  durationMinutes?: number | null;
+  status?: string | null;
+  endedAt?: string | null;
+  isInstant?: boolean | null;
+  isHostBypass?: boolean;
+  joinWindowMinutes: number;
+  serverOffsetMs?: number;
+}): JoinAccessEvaluation {
+  const {
+    scheduledStart,
+    scheduledEnd,
+    durationMinutes,
+    status,
+    endedAt,
+    isInstant,
+    isHostBypass = false,
+    joinWindowMinutes,
+    serverOffsetMs = cachedServerOffsetMs,
+  } = params;
+
+  const startMs = new Date(scheduledStart).getTime();
+  const safeDurationMins = typeof durationMinutes === "number" && durationMinutes > 0 ? durationMinutes : 60;
+  const parsedEndMs = scheduledEnd ? new Date(scheduledEnd).getTime() : NaN;
+  const endMs = !Number.isNaN(parsedEndMs) ? parsedEndMs : startMs + safeDurationMins * 60_000;
+  const unlocksAtMs = startMs - joinWindowMinutes * 60_000;
+  const nowMs = getSyncedNowMs(serverOffsetMs);
+
+  if (status === "cancelled") {
+    return {
+      canJoin: false,
+      reason: "cancelled",
+      msUntilWindowOpens: 0,
+      msUntilStart: 0,
+      unlocksAtMs,
+      startMs,
+      endMs,
+    };
+  }
+
+  if (status === "ended" || status === "completed" || Boolean(endedAt) || nowMs >= endMs) {
+    return {
+      canJoin: false,
+      reason: "ended",
+      msUntilWindowOpens: 0,
+      msUntilStart: 0,
+      unlocksAtMs,
+      startMs,
+      endMs,
+    };
+  }
+
+  if (isInstant) {
+    return {
+      canJoin: true,
+      reason: "instant",
+      msUntilWindowOpens: 0,
+      msUntilStart: 0,
+      unlocksAtMs: nowMs,
+      startMs,
+      endMs,
+    };
+  }
+
+  if (status === "live" || status === "in_progress") {
+    return {
+      canJoin: true,
+      reason: "live",
+      msUntilWindowOpens: 0,
+      msUntilStart: Math.max(0, startMs - nowMs),
+      unlocksAtMs,
+      startMs,
+      endMs,
+    };
+  }
+
+  if (isHostBypass) {
+    return {
+      canJoin: true,
+      reason: "host_bypass",
+      msUntilWindowOpens: Math.max(0, unlocksAtMs - nowMs),
+      msUntilStart: Math.max(0, startMs - nowMs),
+      unlocksAtMs,
+      startMs,
+      endMs,
+    };
+  }
+
+  if (nowMs >= unlocksAtMs) {
+    return {
+      canJoin: true,
+      reason: "window_open",
+      msUntilWindowOpens: 0,
+      msUntilStart: Math.max(0, startMs - nowMs),
+      unlocksAtMs,
+      startMs,
+      endMs,
+    };
+  }
+
+  return {
+    canJoin: false,
+    reason: "too_early",
+    msUntilWindowOpens: Math.max(0, unlocksAtMs - nowMs),
+    msUntilStart: Math.max(0, startMs - nowMs),
+    unlocksAtMs,
+    startMs,
+    endMs,
+  };
+}
+
 /**
  * Formats seconds as HH:MM:SS when >= 1 hour, otherwise MM:SS.
  */
