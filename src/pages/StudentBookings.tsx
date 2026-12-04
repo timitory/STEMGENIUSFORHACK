@@ -9,11 +9,18 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import {
   Calendar, Clock, Video, User, CheckCircle2, AlertCircle,
-  Search, ArrowRight, Loader2, Sparkles, BookOpen, ChevronRight
+  Search, ArrowRight, Loader2, Sparkles, BookOpen, ChevronRight, Bell
 } from "lucide-react";
 import { toast } from "sonner";
 import { TutorBooking } from "@/types/tutorMarketplace";
 import { fetchUserBookings } from "@/lib/tutorService";
+import {
+  syncServerTimeOffset,
+  evaluateJoinAccess,
+  formatCountdownDuration,
+  sendSessionReminderNotification,
+  TUTOR_ROOM_JOIN_WINDOW_MINUTES,
+} from "@/lib/classroomTiming";
 
 export default function StudentBookings() {
   const navigate = useNavigate();
@@ -24,6 +31,14 @@ export default function StudentBookings() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"all" | "upcoming" | "completed">("upcoming");
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [, setClockTick] = useState(0);
+
+  useEffect(() => {
+    syncServerTimeOffset().then(setServerOffsetMs).catch(() => {});
+    const timer = setInterval(() => setClockTick((t) => t + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     supabase.auth.getSession().then(async ({ data: { session } }) => {
@@ -177,7 +192,18 @@ export default function StudentBookings() {
               });
 
               const isPaid = b.payment_status === "paid" || b.is_free;
-              const isScheduled = b.status === "scheduled";
+              const isScheduled = b.status === "scheduled" || b.status === "in_progress";
+              const access = evaluateJoinAccess({
+                scheduledStart: b.scheduled_start,
+                scheduledEnd: b.scheduled_end,
+                durationMinutes: b.duration_minutes,
+                status: b.status,
+                endedAt: b.ended_at,
+                isInstant: b.is_instant,
+                isHostBypass: false,
+                joinWindowMinutes: TUTOR_ROOM_JOIN_WINDOW_MINUTES,
+                serverOffsetMs,
+              });
 
               return (
                 <Card
@@ -254,11 +280,45 @@ export default function StudentBookings() {
                       {isScheduled && (
                         <Button
                           size="sm"
-                          onClick={() => navigate(`/tutoring/room/${b.room_id}`)}
-                          className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold gap-1.5 glow-primary"
+                          variant={access.canJoin ? "default" : "outline"}
+                          onClick={() => {
+                            if (!access.canJoin) {
+                              if (access.reason === "too_early") {
+                                toast.info(
+                                  `Classroom opens 8 minutes before start (in ${formatCountdownDuration(
+                                    Math.ceil(access.msUntilWindowOpens / 1000)
+                                  )}).`
+                                );
+                                if (user) {
+                                  void sendSessionReminderNotification({
+                                    userId: user.id,
+                                    sessionKey: `stu_bk_${b.id}`,
+                                    title: `Reminder: ${b.subject} Session`,
+                                    message: `Your tutoring classroom opens at ${new Date(
+                                      access.unlocksAtMs
+                                    ).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (8 mins before start).`,
+                                    actionUrl: `/tutoring/booking/${b.id}`,
+                                  });
+                                }
+                              } else {
+                                toast.error("This tutoring session has already ended or been cancelled.");
+                              }
+                              return;
+                            }
+                            navigate(`/tutoring/room/${b.room_id}`);
+                          }}
+                          className={
+                            access.canJoin
+                              ? "bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold gap-1.5 glow-primary"
+                              : "border-amber-500/40 text-amber-400 text-xs font-semibold gap-1.5"
+                          }
                         >
-                          <Video className="w-3.5 h-3.5" />
-                          Join Classroom
+                          {access.canJoin ? <Video className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+                          {access.canJoin
+                            ? "Join Classroom"
+                            : access.reason === "too_early"
+                            ? `Opens in ${formatCountdownDuration(Math.ceil(access.msUntilWindowOpens / 1000))}`
+                            : "Session Ended"}
                         </Button>
                       )}
                     </div>

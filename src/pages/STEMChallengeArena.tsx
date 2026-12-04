@@ -17,15 +17,25 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { 
   ArrowLeft, Trophy, Zap, Clock, CheckCircle2, XCircle, Star, Crown, Flame,
   History, Share2, Plus, Gift, DollarSign, Copy, Users, Sparkles, BookOpen, Eye, RotateCcw,
-  Layers, ChevronLeft, ChevronRight, Upload, Trash2, RotateCw, CheckCircle
+  Layers, ChevronLeft, ChevronRight, Upload, Trash2, RotateCw, CheckCircle,
+  BarChart3, Calculator, Lock, LockOpen, FileSpreadsheet, AlertCircle, Download, Calendar, Edit3
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import * as XLSX from "xlsx";
 import { notifyQuizCompletion, notifyQuizChallenge, checkAndNotifyAchievements } from "@/lib/notifications";
 import { handleError, withErrorHandling, validateInput } from "@/lib/errorHandler";
 import { requestQueue, rateLimiter, fileSizeValidator, requestDeduplicator } from "@/lib/requestQueue";
 import SUBJECTED from "./Subjects";
+import { QuizCalculator } from "@/components/quiz/QuizCalculator";
+import { QuizCreatorAnalytics } from "@/components/quiz/QuizCreatorAnalytics";
+import {
+  formatHMS,
+  computeRemainingSecondsFromDeadline,
+  triggerCsvTemplateDownload,
+  triggerXlsxTemplateDownload,
+  parseAndValidateBulkQuestionsFile,
+  type BulkQuestionParseResult,
+} from "@/lib/challengeArenaUtils";
 
 interface Question {
   id?: string;
@@ -65,6 +75,13 @@ interface Quiz {
   is_timed?: boolean;
   total_time?: number;
   time_per_question?: number | null;
+  is_closed?: boolean;
+  availability_mode?: "always" | "scheduled" | "duration" | string;
+  available_from?: string | null;
+  available_until?: string | null;
+  availability_duration_minutes?: number | null;
+  activated_at?: string | null;
+  allow_calculator?: boolean;
 }
 
 interface Flashcard {
@@ -101,7 +118,7 @@ export default function STEMChallengeArena() {
   const joinCode = searchParams.get('code');
   
   const [user, setUser] = useState<any>(null);
-  const [gameState, setGameState] = useState<"menu" | "setup" | "playing" | "results" | "create" | "history" | "join" | "review" | "flashcards" | "flashcard-view" | "flashcard-decks">("menu");
+  const [gameState, setGameState] = useState<"menu" | "setup" | "playing" | "results" | "create" | "created-share" | "my-quizzes" | "analytics" | "history" | "join" | "review" | "flashcards" | "flashcard-view" | "flashcard-decks">("menu");
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [selectedAnswer, setSelectedAnswer] = useState<number | null>(null);
   const [score, setScore] = useState(0);
@@ -160,11 +177,32 @@ export default function STEMChallengeArena() {
     points: 10
   });
   const [isParsingQuestions, setIsParsingQuestions] = useState(false);
-  
-  // Timing for custom quizzes
+  const [bulkParseResult, setBulkParseResult] = useState<BulkQuestionParseResult | null>(null);
+  const [editingQuestionIdx, setEditingQuestionIdx] = useState<number | null>(null);
+
+  // Timing & assessment settings for custom/AI quizzes
   const [quizIsTimed, setQuizIsTimed] = useState(true);
   const [quizTotalTimeAmount, setQuizTotalTimeAmount] = useState('5');
   const [quizTotalTimeUnit, setQuizTotalTimeUnit] = useState<'seconds' | 'minutes' | 'hours'>('minutes');
+  const [quizAllowCalculator, setQuizAllowCalculator] = useState(false);
+  const [aiAllowCalculator, setAiAllowCalculator] = useState(false);
+  const [quizAvailabilityMode, setQuizAvailabilityMode] = useState<'always' | 'scheduled' | 'duration'>('always');
+  const [quizAvailableFrom, setQuizAvailableFrom] = useState('');
+  const [quizAvailableUntil, setQuizAvailableUntil] = useState('');
+  const [quizAvailabilityDurationMins, setQuizAvailabilityDurationMins] = useState('60');
+
+  // Post-creation immediate share & creator management portal state
+  const [createdQuizSummary, setCreatedQuizSummary] = useState<Quiz | null>(null);
+  const [myQuizzes, setMyQuizzes] = useState<Array<{
+    quiz: Quiz;
+    availability: { is_open: boolean; reason: string; message: string };
+    question_count: number;
+    total_attempts: number;
+    completed_attempts: number;
+    average_percentage: number;
+  }>>([]);
+  const [loadingMyQuizzes, setLoadingMyQuizzes] = useState(false);
+  const [analyticsQuizId, setAnalyticsQuizId] = useState<string | null>(null);
 
   // Library publishing state (for Challenge Arena → Library publishing)
   const [publishToLibrary, setPublishToLibrary] = useState(false);
@@ -200,9 +238,24 @@ export default function STEMChallengeArena() {
   const [aiLibraryCoverImagePreview, setAiLibraryCoverImagePreview] = useState<string | null>(null);
   const [isAiPublishingToLibrary, setIsAiPublishingToLibrary] = useState(false);
 
-  // Join quiz state
+  // Join quiz state & persistent server-backed attempt state
   const [quizCode, setQuizCode] = useState(joinCode || "");
   const [joinedQuiz, setJoinedQuiz] = useState<Quiz | null>(null);
+  const [joinedAvailability, setJoinedAvailability] = useState<{
+    is_open: boolean;
+    reason: string;
+    message: string;
+    opens_at?: string | null;
+    closes_at?: string | null;
+  } | null>(null);
+  const [participantFullName, setParticipantFullName] = useState("");
+  const [participantClass, setParticipantClass] = useState("");
+  const [activeAttemptId, setActiveAttemptId] = useState<string | null>(null);
+  const [activeAttemptToken, setActiveAttemptToken] = useState<string | null>(null);
+  const [activeAttemptExpiresAt, setActiveAttemptExpiresAt] = useState<string | null>(null);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [activeQuizAllowCalculator, setActiveQuizAllowCalculator] = useState(false);
+  const [calcOpen, setCalcOpen] = useState(false);
   
   // Current quiz tracking
   const [currentQuizId, setCurrentQuizId] = useState<string | null>(null);
@@ -237,7 +290,8 @@ export default function STEMChallengeArena() {
     checkAuth();
     if (joinCode) {
       setGameState("join");
-      setQuizCode(joinCode);
+      setQuizCode(joinCode.toUpperCase());
+      void lookupQuizByCode(joinCode);
     }
   }, [joinCode]);
 
@@ -245,24 +299,43 @@ export default function STEMChallengeArena() {
     if (user) {
       fetchHistory();
       fetchFlashcardDecks();
+      if (!participantFullName) {
+        const metaName = user.user_metadata?.name || user.user_metadata?.full_name || user.email?.split("@")[0] || "";
+        if (metaName) setParticipantFullName(metaName);
+      }
     }
   }, [user]);
 
   useEffect(() => {
-    let timer: NodeJS.Timeout;
-    if (gameState === "playing" && timerActive && timeLeft > 0) {
-      timer = setInterval(() => {
-        setTimeLeft((prev) => {
-          if (prev <= 1) {
-            handleTimeUp();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
+    if (gameState !== "playing" || !timerActive) return;
+
+    // Server-backed deadline countdown (immune to refresh or background tab sleep)
+    if (activeAttemptExpiresAt) {
+      const tick = () => {
+        const remaining = computeRemainingSecondsFromDeadline(activeAttemptExpiresAt, serverOffsetMs);
+        setTimeLeft(remaining);
+        if (remaining <= 0 && !submittedQuiz) {
+          handleTimeUp(true);
+        }
+      };
+      tick();
+      const timer = setInterval(tick, 500);
+      return () => clearInterval(timer);
     }
+
+    // Legacy / ephemeral client-only practice timer
+    if (timeLeft <= 0) return;
+    const timer = setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 1) {
+          handleTimeUp();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
     return () => clearInterval(timer);
-  }, [gameState, timerActive, timeLeft]);
+  }, [gameState, timerActive, timeLeft, activeAttemptExpiresAt, serverOffsetMs, submittedQuiz]);
 
   const checkAuth = async () => {
     const { data: { user } } = await supabase.auth.getUser();
@@ -475,7 +548,62 @@ export default function STEMChallengeArena() {
     toast.success("File uploaded successfully!");
   };
 
-  const generateQuestions = async () => {
+  const persistGeneratedQuizAsShareable = async (
+    generatedQuestions: Question[],
+    meta: { title: string; description: string; subject: string; topic?: string | null; difficulty: string }
+  ) => {
+    if (!user) {
+      toast.error("Please sign in to save and share generated quizzes.");
+      return;
+    }
+    const quizCodeGenerated = Math.random().toString(36).substring(2, 8).toUpperCase();
+    const totalTimeInSeconds = timerMode === "timed" ? parseInt(aiQuizTotalTimeMinutes, 10) * 60 : null;
+
+    const { data: quiz, error: quizError } = await (supabase as any)
+      .from("quizzes")
+      .insert({
+        creator_id: user.id,
+        title: meta.title,
+        description: meta.description,
+        subject: meta.subject || "Mixed",
+        topic: meta.topic || null,
+        difficulty: meta.difficulty,
+        quiz_code: quizCodeGenerated,
+        total_questions: generatedQuestions.length,
+        cash_prize: 0,
+        gift_description: null,
+        is_ai_generated: true,
+        is_timed: timerMode === "timed",
+        time_per_question: null,
+        total_time: totalTimeInSeconds,
+        allow_calculator: aiAllowCalculator,
+      })
+      .select()
+      .single();
+
+    if (quizError) throw quizError;
+
+    const questionsToInsert = generatedQuestions.map((q, idx) => ({
+      quiz_id: quiz.id,
+      question: q.question,
+      options: q.options,
+      correct_answer: q.correctAnswer,
+      explanation: q.explanation || null,
+      points: q.points || 10,
+      order_index: idx,
+    }));
+
+    const { error: qErr } = await supabase.from("quiz_questions").insert(questionsToInsert);
+    if (qErr) throw qErr;
+
+    setGeneratedQuizCode(quizCodeGenerated);
+    setCurrentQuizId(quiz.id);
+    setCreatedQuizSummary(quiz as Quiz);
+    setGameState("created-share");
+    toast.success(`Quiz saved & ready to share! Code: ${quizCodeGenerated}`);
+  };
+
+  const generateQuestions = async (saveAndShareOnly = false) => {
     const subjectError = validateInput(selectedSubject, "Subject");
     if (subjectError) {
       toast.error(subjectError);
@@ -483,7 +611,7 @@ export default function STEMChallengeArena() {
     }
 
     setIsLoading(true);
-    const result = await withErrorHandling(async () => {
+    await withErrorHandling(async () => {
       const { data, error } = await supabase.functions.invoke('generate-quiz', {
         body: {
           subject: selectedSubject,
@@ -497,7 +625,18 @@ export default function STEMChallengeArena() {
 
       if (data.questions && Array.isArray(data.questions)) {
         setQuestions(data.questions);
-        startGame(data.questions);
+        if (saveAndShareOnly) {
+          await persistGeneratedQuizAsShareable(data.questions, {
+            title: `${selectedSubject}${selectedTopic ? ` — ${selectedTopic}` : ""} (${selectedDifficulty})`,
+            description: `STEMGEN AI-generated ${selectedDifficulty} quiz in ${selectedSubject}`,
+            subject: selectedSubject,
+            topic: selectedTopic || null,
+            difficulty: selectedDifficulty,
+          });
+        } else {
+          setActiveQuizAllowCalculator(aiAllowCalculator);
+          startGame(data.questions);
+        }
       } else {
         throw new Error("Invalid response format");
       }
@@ -545,7 +684,7 @@ export default function STEMChallengeArena() {
     ));
   };
 
-  const generateMultiSubjectQuestions = async () => {
+  const generateMultiSubjectQuestions = async (saveAndShareOnly = false) => {
     if (selectedSubjectsWithTopics.length === 0) {
       toast.error("Please select at least one subject");
       return;
@@ -573,14 +712,27 @@ export default function STEMChallengeArena() {
         throw new Error("No questions were generated");
       }
       setQuestions(allQuestions);
-      setSelectedSubject(selectedSubjectsWithTopics.map(s => s.subject).join(", "));
-      setSelectedTopic(selectedSubjectsWithTopics.map(s => s.customTopic || s.topics.join(", ") || "Mixed").join(" | "));
-      startGame(allQuestions);
+      const subjLabel = selectedSubjectsWithTopics.map(s => s.subject).join(", ");
+      const topicLabel = selectedSubjectsWithTopics.map(s => s.customTopic || s.topics.join(", ") || "Mixed").join(" | ");
+      setSelectedSubject(subjLabel);
+      setSelectedTopic(topicLabel);
+      if (saveAndShareOnly) {
+        await persistGeneratedQuizAsShareable(allQuestions, {
+          title: `Multi-Subject STEM Quiz (${setupDifficulty})`,
+          description: `Subjects: ${subjLabel}`,
+          subject: subjLabel,
+          topic: topicLabel,
+          difficulty: setupDifficulty,
+        });
+      } else {
+        setActiveQuizAllowCalculator(aiAllowCalculator);
+        startGame(allQuestions);
+      }
     }, "multi-subject quiz generation");
     setIsLoading(false);
   };
 
-  const generateDocumentQuestions = async () => {
+  const generateDocumentQuestions = async (saveAndShareOnly = false) => {
     // Check if user is rate limited
     if (user && !rateLimiter.isAllowed(user.id)) {
       const resetTime = rateLimiter.getResetTime(user.id);
@@ -652,7 +804,18 @@ export default function STEMChallengeArena() {
                 setQuestions(data.questions);
                 setSelectedSubject("Document-Based Quiz");
                 setSelectedTopic(quizFile.name);
-                startGame(data.questions);
+                if (saveAndShareOnly) {
+                  await persistGeneratedQuizAsShareable(data.questions, {
+                    title: `${quizFile.name.replace(/\.[^/.]+$/, "")} Quiz`,
+                    description: `Generated from document: ${quizFile.name}`,
+                    subject: "Document-Based Quiz",
+                    topic: quizFile.name,
+                    difficulty: selectedDifficulty,
+                  });
+                } else {
+                  setActiveQuizAllowCalculator(aiAllowCalculator);
+                  startGame(data.questions);
+                }
               } else {
                 throw new Error("Invalid response format");
               }
@@ -691,7 +854,18 @@ export default function STEMChallengeArena() {
             setQuestions(data.questions);
             setSelectedSubject("Document-Based Quiz");
             setSelectedTopic(quizFile ? quizFile.name : "Pasted Text");
-            startGame(data.questions);
+            if (saveAndShareOnly) {
+              await persistGeneratedQuizAsShareable(data.questions, {
+                title: quizFile ? `${quizFile.name.replace(/\.[^/.]+$/, "")} Quiz` : "Document Quiz",
+                description: `Generated from uploaded/pasted notes`,
+                subject: "Document-Based Quiz",
+                topic: quizFile ? quizFile.name : "Pasted Text",
+                difficulty: selectedDifficulty,
+              });
+            } else {
+              setActiveQuizAllowCalculator(aiAllowCalculator);
+              startGame(data.questions);
+            }
           } else {
             throw new Error("Invalid response format");
           }
@@ -705,56 +879,93 @@ export default function STEMChallengeArena() {
     }
   };
 
-  const startGame = (questionsToUse: Question[], quizData?: Quiz) => {
+  const startGame = (
+    questionsToUse: Question[],
+    quizData?: Quiz,
+    persistedAnswers?: (number | null)[] | null,
+    attemptMeta?: { attemptId: string; attemptToken: string; expiresAt: string | null; serverNow?: string }
+  ) => {
     setQuestions(questionsToUse);
     setGameState("playing");
     setCurrentQuestionIndex(0);
     setScore(0);
     setCorrectAnswers(0);
     setStreak(0);
-    setUserSubmittedAnswers(new Array(questionsToUse.length).fill(null));
-    setSelectedAnswer(null);
+    const initialAnswers =
+      persistedAnswers && persistedAnswers.length === questionsToUse.length
+        ? persistedAnswers
+        : new Array(questionsToUse.length).fill(null);
+    setUserSubmittedAnswers(initialAnswers);
+    setSelectedAnswer(initialAnswers[0] ?? null);
     setSubmittedQuiz(false);
-    
-    // Set timer based on mode
-    // If quizData is provided (from database), use its total_time
-    // Otherwise use UI state (for AI-generated quizzes with aiQuizTotalTimeMinutes)
+    setCalcOpen(false);
+
+    if (quizData) {
+      setActiveQuizAllowCalculator(Boolean(quizData.allow_calculator));
+    }
+
+    if (attemptMeta) {
+      setActiveAttemptId(attemptMeta.attemptId);
+      setActiveAttemptToken(attemptMeta.attemptToken);
+      setActiveAttemptExpiresAt(attemptMeta.expiresAt);
+      if (attemptMeta.serverNow) {
+        setServerOffsetMs(new Date(attemptMeta.serverNow).getTime() - Date.now());
+      }
+    } else {
+      setActiveAttemptId(null);
+      setActiveAttemptToken(null);
+      setActiveAttemptExpiresAt(null);
+    }
+
     const isTimed = quizData?.is_timed !== undefined ? quizData.is_timed : (timerMode === 'timed');
-    
-    let totalSeconds = 0;
+
     if (isTimed) {
-      if (quizData?.total_time) {
+      let totalSeconds = 0;
+      if (attemptMeta?.expiresAt) {
+        const offset = attemptMeta.serverNow
+          ? new Date(attemptMeta.serverNow).getTime() - Date.now()
+          : serverOffsetMs;
+        totalSeconds = computeRemainingSecondsFromDeadline(attemptMeta.expiresAt, offset);
+      } else if (quizData?.total_time) {
         totalSeconds = quizData.total_time;
       } else {
-        // AI quiz - convert minutes to seconds
         totalSeconds = parseInt(aiQuizTotalTimeMinutes, 10) * 60;
       }
       setTimeLeft(totalSeconds);
       setTimerActive(true);
     } else {
-      // Untimed mode - no timer
       setTimeLeft(0);
       setTimerActive(false);
     }
     setStartTime(Date.now());
   };
 
-  const handleTimeUp = () => {
-    if (timerMode === 'timed' && !submittedQuiz) {
+  const handleTimeUp = (immediate = false) => {
+    if (!submittedQuiz) {
       toast.error("Time's up! Submitting your quiz...");
-      setTimeout(() => {
-        handleSubmitQuiz();
-      }, 1500);
+      if (immediate) {
+        void handleSubmitQuiz();
+      } else {
+        setTimeout(() => {
+          void handleSubmitQuiz();
+        }, 1500);
+      }
     }
   };
 
   const handleSelectAnswer = (answerIndex: number) => {
-    // Just store the answer without any feedback
     setSelectedAnswer(answerIndex);
     const updatedAnswers = [...userSubmittedAnswers];
     updatedAnswers[currentQuestionIndex] = answerIndex;
     setUserSubmittedAnswers(updatedAnswers);
-    // No toast, no feedback, no auto-progression
+
+    if (activeAttemptId && activeAttemptToken) {
+      void (supabase as any).rpc("save_quiz_attempt_answers", {
+        p_attempt_id: activeAttemptId,
+        p_attempt_token: activeAttemptToken,
+        p_user_answers: updatedAnswers,
+      });
+    }
   };
 
   const handlePreviousQuestion = () => {
@@ -777,14 +988,72 @@ export default function STEMChallengeArena() {
   };
 
   const handleSubmitQuiz = async () => {
-    // Mark quiz as submitted
+    if (submittedQuiz) return;
     setSubmittedQuiz(true);
     setTimerActive(false);
-    
-    // Calculate scores based on stored answers
+    setCalcOpen(false);
+
+    // Server-authoritative grading path for stored/shared Challenge Arena quizzes
+    if (activeAttemptId && activeAttemptToken) {
+      setIsLoading(true);
+      try {
+        const { data: resultData, error: submitErr } = await (supabase as any).rpc(
+          "submit_quiz_attempt_server",
+          {
+            p_attempt_id: activeAttemptId,
+            p_attempt_token: activeAttemptToken,
+            p_user_answers: userSubmittedAnswers,
+          }
+        );
+        if (submitErr) throw submitErr;
+
+        const gradedAttempt = resultData.attempt;
+        const reviewQs: Question[] = (resultData.review_questions || []).map((q: any) => ({
+          id: q.id,
+          question: q.question,
+          options: q.options || [],
+          correctAnswer: q.correct_answer,
+          explanation: q.explanation || undefined,
+          points: q.points || 10,
+        }));
+
+        if (reviewQs.length > 0) {
+          setQuestions(reviewQs);
+        }
+
+        const gradedScore = Number(gradedAttempt.score || 0);
+        const gradedCorrect = Number(gradedAttempt.correct_answers || 0);
+        setScore(gradedScore);
+        setCorrectAnswers(gradedCorrect);
+
+        if (joinedQuiz?.quiz_code) {
+          sessionStorage.removeItem(`ca_active_attempt_${joinedQuiz.quiz_code}`);
+        }
+        setActiveAttemptId(null);
+        setActiveAttemptToken(null);
+        setActiveAttemptExpiresAt(null);
+
+        if (user) {
+          fetchHistory();
+          await notifyQuizCompletion(user.id, gradedScore, reviewQs.length || questions.length, selectedSubject || "Mixed");
+          await checkAndNotifyAchievements(user.id);
+        }
+
+        toast.success("Quiz graded and recorded!");
+        setGameState("results");
+      } catch (err: any) {
+        console.error("Server submission error:", err);
+        toast.error(err?.message || "Could not submit quiz");
+        setSubmittedQuiz(false);
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+
+    // Ephemeral AI quiz scoring (pass explicit totals directly so saveAttempt never reads stale React state)
     let correctCount = 0;
     let totalScore = 0;
-    
     questions.forEach((q, idx) => {
       const userAnswer = userSubmittedAnswers[idx];
       if (userAnswer === q.correctAnswer) {
@@ -792,34 +1061,45 @@ export default function STEMChallengeArena() {
         totalScore += q.points;
       }
     });
-    
+
     setCorrectAnswers(correctCount);
     setScore(totalScore);
-    
-    // Save attempt
-    await saveAttempt();
-    
-    // Show results
+    await saveAttempt(correctCount, totalScore);
     setGameState("results");
   };
 
-  const saveAttempt = async () => {
+  const saveAttempt = async (computedCorrectCount?: number, computedTotalScore?: number) => {
     if (!user) return;
-    
-    const timeTaken = Math.floor((Date.now() - startTime) / 1000);
+
+    const finalScore = computedTotalScore ?? score;
+    const finalCorrect = computedCorrectCount ?? correctAnswers;
+    const finalIncorrect = questions.filter(
+      (q, i) => userSubmittedAnswers[i] !== null && userSubmittedAnswers[i] !== undefined && userSubmittedAnswers[i] !== q.correctAnswer
+    ).length;
+    const finalUnanswered = questions.filter((_, i) => userSubmittedAnswers[i] === null || userSubmittedAnswers[i] === undefined).length;
+    const timeTaken = Math.max(1, Math.floor((Date.now() - startTime) / 1000));
     const totalPoints = questions.reduce((sum, q) => sum + q.points, 0);
-    
-    const { error } = await supabase.from("quiz_attempts").insert({
+    const pct = totalPoints > 0 ? Number(((finalScore / totalPoints) * 100).toFixed(2)) : 0;
+
+    const { error } = await (supabase as any).from("quiz_attempts").insert({
       quiz_id: currentQuizId,
       user_id: user.id,
-      score: score,
+      participant_name: user.user_metadata?.name || user.user_metadata?.full_name || user.email || "Participant",
+      status: "completed",
+      score: finalScore,
+      max_score: totalPoints,
       total_points: totalPoints,
-      correct_answers: correctAnswers,
+      percentage: pct,
+      correct_answers: finalCorrect,
+      incorrect_answers: finalIncorrect,
+      unanswered_questions: finalUnanswered,
       total_questions: questions.length,
       time_taken: timeTaken,
       subject: selectedSubject || "Mixed",
       topic: selectedTopic || null,
-      answers: userSubmittedAnswers
+      answers: userSubmittedAnswers,
+      user_answers: userSubmittedAnswers.map((a) => (a === undefined ? null : a)),
+      submitted_at: new Date().toISOString(),
     });
 
     if (error) {
@@ -827,88 +1107,60 @@ export default function STEMChallengeArena() {
     } else {
       fetchHistory();
       toast.success("Quiz completed and saved!");
-
-      // Create notification for quiz completion
-      await notifyQuizCompletion(
-        user.id,
-        score,
-        questions.length,
-        selectedSubject || "Mixed"
-      );
-
-      // Check for achievements
+      await notifyQuizCompletion(user.id, finalScore, questions.length, selectedSubject || "Mixed");
       await checkAndNotifyAchievements(user.id);
     }
   };
 
   const reviewAttempt = async (attempt: QuizAttempt) => {
-    // For AI-generated quizzes without quiz_id, we won't have a stored quiz record
-    // We'll reconstruct from the saved data
-    
     setReviewingAttempt(attempt);
-    setUserAnswers(attempt.answers || []);
-    
-    // If this was a joined quiz, fetch the quiz details
+    const initialAns = Array.isArray(attempt.answers) ? attempt.answers : [];
+    setUserAnswers(initialAns as number[]);
+    setUserSubmittedAnswers(initialAns as (number | null)[]);
+
     if (attempt.quiz_id) {
       try {
-        const { data: quiz, error: quizError } = await supabase
-          .from("quizzes")
-          .select("*")
-          .eq("id", attempt.quiz_id)
-          .single();
-
-        if (quizError) throw quizError;
-        setReviewQuiz(quiz);
+        const { data: detail, error: detailErr } = await (supabase as any).rpc(
+          "get_quiz_attempt_detail",
+          { p_attempt_id: attempt.id, p_attempt_token: null }
+        );
+        if (detailErr) throw detailErr;
+        if (detail?.quiz) setReviewQuiz(detail.quiz);
+        const resolvedAns = detail?.attempt?.user_answers ?? detail?.attempt?.answers;
+        if (Array.isArray(resolvedAns)) {
+          setUserSubmittedAnswers(resolvedAns);
+          setUserAnswers(resolvedAns);
+        }
+        if (Array.isArray(detail?.questions)) {
+          setQuestions(
+            detail.questions.map((q: any) => ({
+              id: q.id,
+              question: q.question,
+              options: q.options || [],
+              correctAnswer: q.correct_answer,
+              explanation: q.explanation || undefined,
+              points: q.points || 10,
+            }))
+          );
+        }
       } catch (error) {
-        console.error("Error fetching quiz details:", error);
+        console.error("Error loading attempt detail:", error);
         toast.error("Could not load quiz details");
       }
     }
-    
+
     setGameState("review");
   };
 
   const reattemptQuiz = async (attempt: QuizAttempt) => {
-    // If it's a joined quiz, rejoin and restart
     if (attempt.quiz_id) {
       try {
-        const { data: quiz, error: quizError } = await supabase
-          .from("quizzes")
-          .select("*")
-          .eq("id", attempt.quiz_id)
-          .single();
-
-        if (quizError) throw quizError;
-
-        const { data: questionsData, error: questionsError } = await supabase
-          .from("quiz_questions")
-          .select("*")
-          .eq("quiz_id", quiz.id)
-          .order("order_index");
-
-        if (questionsError) throw questionsError;
-
-        const formattedQuestions: Question[] = questionsData.map(q => ({
-          id: q.id,
-          question: q.question,
-          options: q.options as string[],
-          correctAnswer: q.correct_answer,
-          explanation: q.explanation || undefined,
-          points: q.points
-        }));
-
-        setJoinedQuiz(quiz);
-        setCurrentQuizId(quiz.id);
-        setSelectedSubject(quiz.subject);
-        setSelectedTopic(quiz.topic || "");
-        setQuestions(formattedQuestions);
-        startGame(formattedQuestions, quiz);
-      } catch (error: any) {
-        console.error("Error reattempting quiz:", error);
-        toast.error("Failed to reattempt quiz");
+        await lookupQuizByCode(attempt.quiz_id);
+        setGameState("join");
+      } catch {
+        toast.error("Failed to load quiz for reattempt");
       }
     } else {
-      // For AI-generated quizzes without stored questions, regenerate
       setGameState("setup");
       toast.info("Please configure and regenerate the quiz to reattempt");
     }
@@ -958,7 +1210,15 @@ export default function STEMChallengeArena() {
       const quizCodeGenerated = Math.random().toString(36).substring(2, 8).toUpperCase();
       const totalTimeInSeconds = getQuizTimeInSeconds();
       
-      const { data: quiz, error: quizError } = await supabase
+      if (quizAvailabilityMode === "scheduled" && quizAvailableFrom && quizAvailableUntil) {
+        if (new Date(quizAvailableUntil).getTime() <= new Date(quizAvailableFrom).getTime()) {
+          toast.error("Closing date/time must be after opening date/time.");
+          setIsLoading(false);
+          return;
+        }
+      }
+
+      const { data: quiz, error: quizError } = await (supabase as any)
         .from("quizzes")
         .insert({
           creator_id: user.id,
@@ -974,7 +1234,13 @@ export default function STEMChallengeArena() {
           is_ai_generated: false,
           is_timed: quizIsTimed,
           time_per_question: null,
-          total_time: quizIsTimed ? totalTimeInSeconds : null
+          total_time: quizIsTimed ? totalTimeInSeconds : null,
+          allow_calculator: quizAllowCalculator,
+          availability_mode: quizAvailabilityMode,
+          available_from: quizAvailabilityMode === "scheduled" && quizAvailableFrom ? new Date(quizAvailableFrom).toISOString() : null,
+          available_until: quizAvailabilityMode === "scheduled" && quizAvailableUntil ? new Date(quizAvailableUntil).toISOString() : null,
+          availability_duration_minutes: quizAvailabilityMode === "duration" ? Math.max(1, parseInt(quizAvailabilityDurationMins, 10) || 60) : null,
+          activated_at: quizAvailabilityMode === "duration" ? new Date().toISOString() : null,
         })
         .select()
         .single();
@@ -1077,7 +1343,9 @@ export default function STEMChallengeArena() {
               .eq('id', quiz.id);
 
             toast.success(`Quiz created! Code: ${quizCodeGenerated}. Submitted to library for review 📚`);
-            setGameState("menu");
+            setCreatedQuizSummary(quiz as Quiz);
+            setGeneratedQuizCode(quizCodeGenerated);
+            setGameState("created-share");
             resetCreateForm();
             return;
           }
@@ -1090,7 +1358,9 @@ export default function STEMChallengeArena() {
       }
 
       toast.success(`Quiz created! Code: ${quizCodeGenerated}`);
-      setGameState("menu");
+      setCreatedQuizSummary(quiz as Quiz);
+      setGeneratedQuizCode(quizCodeGenerated);
+      setGameState("created-share");
       resetCreateForm();
     } catch (error: any) {
       console.error("Error creating quiz:", error);
@@ -1322,61 +1592,162 @@ export default function STEMChallengeArena() {
     }
   };
 
-  const joinQuiz = async () => {
-    if (!quizCode) {
+  const fetchMyCreatedQuizzes = async () => {
+    if (!user) return;
+    setLoadingMyQuizzes(true);
+    try {
+      const { data, error } = await (supabase as any).rpc("get_my_created_quizzes");
+      if (error) throw error;
+      setMyQuizzes(Array.isArray(data) ? data : []);
+    } catch (err: any) {
+      console.error("Failed loading creator quizzes:", err);
+      toast.error(err?.message || "Could not load your created quizzes");
+    } finally {
+      setLoadingMyQuizzes(false);
+    }
+  };
+
+  const lookupQuizByCode = async (rawCodeOrId: string) => {
+    const clean = rawCodeOrId.trim();
+    if (!clean) {
       toast.error("Please enter a quiz code");
       return;
     }
 
     setIsLoading(true);
     try {
-      const { data: quiz, error: quizError } = await supabase
-        .from("quizzes")
-        .select("*")
-        .eq("quiz_code", quizCode.toUpperCase())
-        .maybeSingle();
+      const { data, error } = await (supabase as any).rpc("get_quiz_for_entry", {
+        p_quiz_code: clean,
+      });
+      if (error) throw error;
 
-      if (quizError) throw quizError;
-      if (!quiz) {
+      const quizObj = data?.quiz as Quiz | undefined;
+      const availabilityObj = data?.availability;
+      if (!quizObj) {
         toast.error("Quiz not found");
         return;
       }
 
-      const { data: questionsData, error: questionsError } = await supabase
-        .from("quiz_questions")
-        .select("*")
-        .eq("quiz_id", quiz.id)
-        .order("order_index");
+      setJoinedQuiz(quizObj);
+      setJoinedAvailability(availabilityObj || null);
+      setCurrentQuizId(quizObj.id);
+      setSelectedSubject(quizObj.subject);
+      setSelectedTopic(quizObj.topic || "");
+      setActiveQuizAllowCalculator(Boolean(quizObj.allow_calculator));
+      setQuizCode(quizObj.quiz_code);
 
-      if (questionsError) throw questionsError;
-
-      const formattedQuestions: Question[] = questionsData.map(q => ({
-        id: q.id,
-        question: q.question,
-        options: q.options as string[],
-        correctAnswer: q.correct_answer,
-        explanation: q.explanation || undefined,
-        points: q.points
-      }));
-
-      setJoinedQuiz(quiz);
-      setCurrentQuizId(quiz.id);
-      setSelectedSubject(quiz.subject);
-      setSelectedTopic(quiz.topic || "");
-      setQuestions(formattedQuestions);
-      
-      toast.success(`Joined quiz: ${quiz.title}`);
+      // Auto-resume an in-progress attempt on refresh if sessionStorage holds the matching attempt token
+      if (availabilityObj?.is_open) {
+        const savedRaw = sessionStorage.getItem(`ca_active_attempt_${quizObj.quiz_code}`);
+        if (savedRaw) {
+          try {
+            const saved = JSON.parse(savedRaw);
+            if (saved?.attemptId && saved?.attemptToken) {
+              const { data: resumeData, error: resumeErr } = await (supabase as any).rpc(
+                "start_or_resume_quiz_attempt",
+                {
+                  p_quiz_id: quizObj.id,
+                  p_participant_name: saved.participantName || participantFullName || "Participant",
+                  p_participant_class: saved.participantClass || null,
+                  p_existing_attempt_id: saved.attemptId,
+                  p_existing_token: saved.attemptToken,
+                }
+              );
+              if (!resumeErr && resumeData?.attempt && Array.isArray(resumeData.questions)) {
+                const formattedQs: Question[] = resumeData.questions.map((q: any) => ({
+                  id: q.id,
+                  question: q.question,
+                  options: q.options || [],
+                  correctAnswer: -1, // Never exposed before submission
+                  points: q.points || 10,
+                }));
+                const persistedAns = Array.isArray(resumeData.attempt.user_answers)
+                  ? resumeData.attempt.user_answers
+                  : [];
+                startGame(formattedQs, quizObj, persistedAns, {
+                  attemptId: resumeData.attempt.id,
+                  attemptToken: resumeData.attempt.attempt_token,
+                  expiresAt: resumeData.attempt.expires_at,
+                  serverNow: resumeData.attempt.server_now,
+                });
+                toast.info("Resumed your active quiz attempt & timer.");
+                return;
+              }
+            }
+          } catch {
+            sessionStorage.removeItem(`ca_active_attempt_${quizObj.quiz_code}`);
+          }
+        }
+      }
     } catch (error: any) {
-      console.error("Error joining quiz:", error);
-      toast.error(error.message || "Failed to join quiz");
+      console.error("Error loading quiz:", error);
+      toast.error(error?.message || "Quiz not found or inaccessible");
     } finally {
       setIsLoading(false);
     }
   };
 
-  const startJoinedQuiz = () => {
-    if (questions.length > 0 && joinedQuiz) {
-      startGame(questions, joinedQuiz);
+  const joinQuiz = async () => {
+    await lookupQuizByCode(quizCode);
+  };
+
+  const startJoinedQuiz = async () => {
+    if (!joinedQuiz) return;
+    if (joinedAvailability && !joinedAvailability.is_open) {
+      toast.error(joinedAvailability.message || "This quiz is currently closed or unavailable.");
+      return;
+    }
+
+    const cleanName = participantFullName.trim();
+    if (!cleanName) {
+      toast.error("Please enter your full name before starting the quiz.");
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const { data: startedData, error: startErr } = await (supabase as any).rpc(
+        "start_or_resume_quiz_attempt",
+        {
+          p_quiz_id: joinedQuiz.id,
+          p_participant_name: cleanName,
+          p_participant_class: participantClass.trim() || null,
+          p_existing_attempt_id: null,
+          p_existing_token: null,
+        }
+      );
+
+      if (startErr) throw startErr;
+      const attempt = startedData.attempt;
+      const formattedQs: Question[] = (startedData.questions || []).map((q: any) => ({
+        id: q.id,
+        question: q.question,
+        options: q.options || [],
+        correctAnswer: -1, // Server retains answer key until submission
+        points: q.points || 10,
+      }));
+
+      sessionStorage.setItem(
+        `ca_active_attempt_${joinedQuiz.quiz_code}`,
+        JSON.stringify({
+          attemptId: attempt.id,
+          attemptToken: attempt.attempt_token,
+          participantName: cleanName,
+          participantClass: participantClass.trim() || null,
+        })
+      );
+
+      startGame(formattedQs, joinedQuiz, null, {
+        attemptId: attempt.id,
+        attemptToken: attempt.attempt_token,
+        expiresAt: attempt.expires_at,
+        serverNow: attempt.server_now,
+      });
+    } catch (err: any) {
+      console.error("Error starting quiz attempt:", err);
+      toast.error(err?.message?.replace(/^QUIZ_UNAVAILABLE:/, "") || "Could not start quiz attempt");
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -1395,133 +1766,35 @@ export default function STEMChallengeArena() {
     toast.success("Question added!");
   };
 
-  const parseQuestionFile = async (file: File): Promise<Question[]> => {
-    if (!file) return [];
-    const data = await file.arrayBuffer();
-    const workbook = XLSX.read(data, { type: "array" });
-    const sheet = workbook.Sheets[workbook.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: "" });
-
-    if (rows.length === 0) {
-      throw new Error("Uploaded file contains no rows.");
-    }
-
-    const headerRow = rows[0].map((cell) => String(cell || "").trim().toLowerCase());
-    const isHeaderRow = headerRow.some((cell) => [
-      "question",
-      "question_text",
-      "option1",
-      "option2",
-      "option3",
-      "option4",
-      "correct_answer",
-      "correctanswer",
-      "answer"
-    ].includes(cell));
-
-    const normalizeCell = (value: any) => String(value ?? "").trim();
-    const parseCorrectAnswer = (raw: string, options: string[]) => {
-      const value = raw.trim();
-      if (!value) {
-        throw new Error("Missing correct answer for one of the questions.");
-      }
-      const numeric = Number(value);
-      if (!Number.isNaN(numeric)) {
-        if (numeric >= 1 && numeric <= options.length) return numeric - 1;
-        if (numeric >= 0 && numeric < options.length) return numeric;
-      }
-      const optionMatch = value.toLowerCase().match(/^\s*(?:option|opt|choice)\s*([1-4])\s*$/);
-      if (optionMatch) {
-        return Number(optionMatch[1]) - 1;
-      }
-      const letters: Record<string, number> = { a: 0, b: 1, c: 2, d: 3 };
-      const lower = value.toLowerCase();
-      if (letters[lower] !== undefined) return letters[lower];
-      const optionIndex = options.findIndex((opt) => opt.toLowerCase() === lower);
-      if (optionIndex !== -1) return optionIndex;
-      throw new Error(`Unable to parse correct answer: ${value}`);
-    };
-
-    const findHeader = (names: string[]) => headerRow.findIndex((cell) => names.includes(cell));
-
-    const questionIndex = findHeader(["question", "question_text", "prompt"]);
-    const option1Index = findHeader(["option1", "answer1", "choice1"]);
-    const option2Index = findHeader(["option2", "answer2", "choice2"]);
-    const option3Index = findHeader(["option3", "answer3", "choice3"]);
-    const option4Index = findHeader(["option4", "answer4", "choice4"]);
-    const correctAnswerIndex = findHeader(["correct_answer", "answer", "correctanswer", "correct"]);
-    const pointsIndex = findHeader(["points", "score"]);
-    const explanationIndex = findHeader(["explanation", "explain"]);
-
-    const parsedQuestions: Question[] = [];
-    const startRow = isHeaderRow ? 1 : 0;
-
-    for (let rowIndex = startRow; rowIndex < rows.length; rowIndex += 1) {
-      const row = rows[rowIndex] as any[];
-      const cells = row.map(normalizeCell);
-      if (cells.every((cell) => !cell)) continue;
-
-      const questionText = isHeaderRow
-        ? normalizeCell(cells[questionIndex] || "")
-        : normalizeCell(cells[0] || "");
-
-      const options = isHeaderRow
-        ? [
-            normalizeCell(cells[option1Index] || ""),
-            normalizeCell(cells[option2Index] || ""),
-            normalizeCell(cells[option3Index] || ""),
-            normalizeCell(cells[option4Index] || "")
-          ]
-        : [
-            normalizeCell(cells[1] || ""),
-            normalizeCell(cells[2] || ""),
-            normalizeCell(cells[3] || ""),
-            normalizeCell(cells[4] || "")
-          ];
-
-      const rawCorrect = isHeaderRow
-        ? normalizeCell(cells[correctAnswerIndex] || "")
-        : normalizeCell(cells[5] || "");
-      const rawPoints = isHeaderRow
-        ? normalizeCell(cells[pointsIndex] || "")
-        : normalizeCell(cells[6] || "");
-      const explanation = isHeaderRow
-        ? normalizeCell(cells[explanationIndex] || "")
-        : normalizeCell(cells[7] || "");
-
-      if (!questionText) {
-        throw new Error(`Missing question text in row ${rowIndex + 1}.`);
-      }
-      if (options.some((opt) => !opt)) {
-        throw new Error(`Each question must include four options. Issue on row ${rowIndex + 1}.`);
-      }
-      const correctAnswer = parseCorrectAnswer(rawCorrect, options);
-      const points = Number(rawPoints) || 10;
-
-      parsedQuestions.push({
-        question: questionText,
-        options,
-        correctAnswer,
-        explanation: explanation || undefined,
-        points
-      });
-    }
-
-    if (parsedQuestions.length === 0) {
-      throw new Error("No valid questions were found in the uploaded file.");
-    }
-
-    return parsedQuestions;
-  };
-
   const handleUploadQuestions = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
     setIsParsingQuestions(true);
     try {
-      const parsedQuestions = await parseQuestionFile(file);
-      setManualQuestions((prev) => [...prev, ...parsedQuestions]);
-      toast.success(`${parsedQuestions.length} questions imported from ${file.name}`);
+      const result = await parseAndValidateBulkQuestionsFile(file);
+      setBulkParseResult(result);
+
+      if (result.fileErrors.length > 0) {
+        toast.error(result.fileErrors[0]);
+      } else if (result.validQuestions.length > 0) {
+        const imported: Question[] = result.validQuestions.map((q) => ({
+          question: q.question,
+          options: q.options,
+          correctAnswer: q.correctAnswer,
+          points: q.points,
+          explanation: q.explanation,
+        }));
+        setManualQuestions((prev) => [...prev, ...imported]);
+        if (result.invalidRows.length > 0) {
+          toast.warning(
+            `Imported ${imported.length} valid question(s); ${result.invalidRows.length} row(s) skipped due to validation errors.`
+          );
+        } else {
+          toast.success(`${imported.length} questions imported from ${file.name}!`);
+        }
+      } else {
+        toast.error("No valid questions found. Check the row validation details below.");
+      }
     } catch (error: any) {
       console.error("Upload error:", error);
       toast.error(error?.message || "Failed to parse uploaded questions.");
@@ -1537,6 +1810,13 @@ export default function STEMChallengeArena() {
     setCashPrize(0);
     setGiftDescription("");
     setManualQuestions([]);
+    setBulkParseResult(null);
+    setEditingQuestionIdx(null);
+    setQuizAllowCalculator(false);
+    setQuizAvailabilityMode('always');
+    setQuizAvailableFrom('');
+    setQuizAvailableUntil('');
+    setQuizAvailabilityDurationMins('60');
     setCurrentManualQuestion({
       question: "",
       options: ["", "", "", ""],
@@ -1632,6 +1912,20 @@ export default function STEMChallengeArena() {
                     <Users className="w-5 h-5 mr-2" />
                     Join Quiz
                   </Button>
+                  {user && (
+                    <Button
+                      size="lg"
+                      className="w-full sm:w-auto"
+                      variant="outline"
+                      onClick={() => {
+                        void fetchMyCreatedQuizzes();
+                        setGameState("my-quizzes");
+                      }}
+                    >
+                      <BarChart3 className="w-5 h-5 mr-2" />
+                      My Quizzes & Analytics
+                    </Button>
+                  )}
                   <Button size="lg" className="w-full sm:w-auto" variant="outline" onClick={() => setGameState("history")}>
                     <History className="w-5 h-5 mr-2" />
                     History
@@ -1876,10 +2170,17 @@ export default function STEMChallengeArena() {
                           ? 'Quiz will auto-submit when time runs out' 
                           : 'Take your time, submit when ready'}
                       </p>
+                      <div className="flex items-center justify-between pt-2 border-t border-border/50">
+                        <div className="flex items-center gap-2">
+                          <Calculator className="w-4 h-4 text-primary" />
+                          <span className="text-sm font-medium">Enable On-Screen Calculator</span>
+                        </div>
+                        <Switch checked={aiAllowCalculator} onCheckedChange={setAiAllowCalculator} />
+                      </div>
                     </div>
 
-                    <div className="flex gap-3 mt-6">
-                      <Button onClick={generateQuestions} disabled={isLoading || !selectedSubject}>
+                    <div className="flex flex-wrap gap-3 mt-6">
+                      <Button onClick={() => void generateQuestions(false)} disabled={isLoading || !selectedSubject}>
                         {isLoading ? (
                           <>
                             <div className="w-4 h-4 border-2 border-background border-t-transparent rounded-full animate-spin mr-2" />
@@ -1891,6 +2192,14 @@ export default function STEMChallengeArena() {
                             Start Quiz
                           </>
                         )}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        onClick={() => void generateQuestions(true)}
+                        disabled={isLoading || !selectedSubject || !user}
+                      >
+                        <Share2 className="w-4 h-4 mr-2" />
+                        Generate & Share Link
                       </Button>
                       <Button variant="outline" onClick={() => setGameState("menu")}>Cancel</Button>
                     </div>
@@ -2074,11 +2383,18 @@ export default function STEMChallengeArena() {
                           ? 'Quiz will auto-submit when time runs out' 
                           : 'Take your time, submit when ready'}
                       </p>
+                      <div className="flex items-center justify-between pt-2 border-t border-border/50">
+                        <div className="flex items-center gap-2">
+                          <Calculator className="w-4 h-4 text-primary" />
+                          <span className="text-sm font-medium">Enable On-Screen Calculator</span>
+                        </div>
+                        <Switch checked={aiAllowCalculator} onCheckedChange={setAiAllowCalculator} />
+                      </div>
                     </div>
 
-                    <div className="flex gap-3 mt-6">
+                    <div className="flex flex-wrap gap-3 mt-6">
                       <Button 
-                        onClick={generateMultiSubjectQuestions} 
+                        onClick={() => void generateMultiSubjectQuestions(false)} 
                         disabled={isLoading || selectedSubjectsWithTopics.length === 0}
                       >
                         {isLoading ? (
@@ -2092,6 +2408,14 @@ export default function STEMChallengeArena() {
                             Start Quiz
                           </>
                         )}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        onClick={() => void generateMultiSubjectQuestions(true)}
+                        disabled={isLoading || selectedSubjectsWithTopics.length === 0 || !user}
+                      >
+                        <Share2 className="w-4 h-4 mr-2" />
+                        Generate & Share Link
                       </Button>
                       <Button variant="outline" onClick={() => setGameState("menu")}>Cancel</Button>
                     </div>
@@ -2256,11 +2580,18 @@ export default function STEMChallengeArena() {
                           ? 'Quiz will auto-submit when time runs out' 
                           : 'Take your time, submit when ready'}
                       </p>
+                      <div className="flex items-center justify-between pt-2 border-t border-border/50">
+                        <div className="flex items-center gap-2">
+                          <Calculator className="w-4 h-4 text-primary" />
+                          <span className="text-sm font-medium">Enable On-Screen Calculator</span>
+                        </div>
+                        <Switch checked={aiAllowCalculator} onCheckedChange={setAiAllowCalculator} />
+                      </div>
                     </div>
 
-                    <div className="flex gap-3 mt-6">
+                    <div className="flex flex-wrap gap-3 mt-6">
                       <Button 
-                        onClick={generateDocumentQuestions} 
+                        onClick={() => void generateDocumentQuestions(false)} 
                         disabled={isLoading || (documentSource === "upload" && !quizFile) || (documentSource === "paste" && !quizDocText.trim())}
                       >
                         {isLoading ? (
@@ -2274,6 +2605,14 @@ export default function STEMChallengeArena() {
                             Generate Quiz
                           </>
                         )}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        onClick={() => void generateDocumentQuestions(true)}
+                        disabled={isLoading || !user || (documentSource === "upload" && !quizFile) || (documentSource === "paste" && !quizDocText.trim())}
+                      >
+                        <Share2 className="w-4 h-4 mr-2" />
+                        Generate & Share Link
                       </Button>
                       <Button variant="outline" onClick={() => setGameState("menu")}>Cancel</Button>
                     </div>
@@ -2382,29 +2721,139 @@ export default function STEMChallengeArena() {
                       )}
                       
                       {!quizIsTimed && (
-                        <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-sm text-blue-700">
+                        <div className="p-3 bg-blue-500/10 border border-blue-500/30 rounded-lg text-sm text-blue-600 dark:text-blue-400">
                           ✓ No time limits - participants answer at their own pace
                         </div>
                       )}
                     </div>
+
+                    {/* Availability Controls & Optional Calculator */}
+                    <div className="border-t pt-4 mt-4 space-y-4">
+                      <div className="flex items-center justify-between gap-4 p-3 rounded-lg bg-secondary/40 border border-border/60">
+                        <div>
+                          <p className="text-sm font-medium flex items-center gap-2">
+                            <Calculator className="w-4 h-4 text-primary" />
+                            Allow On-Screen Calculator
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            Optional safe calculator for participants during quiz attempts (disabled by default).
+                          </p>
+                        </div>
+                        <Switch checked={quizAllowCalculator} onCheckedChange={setQuizAllowCalculator} />
+                      </div>
+
+                      <div className="space-y-3 p-3 rounded-lg bg-secondary/40 border border-border/60">
+                        <Label className="text-sm font-medium flex items-center gap-2">
+                          <Calendar className="w-4 h-4 text-primary" />
+                          Quiz Availability Window
+                        </Label>
+                        <Select
+                          value={quizAvailabilityMode}
+                          onValueChange={(v: 'always' | 'scheduled' | 'duration') => setQuizAvailabilityMode(v)}
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="always">Always Available (until manually closed)</SelectItem>
+                            <SelectItem value="scheduled">Scheduled Date & Time Window</SelectItem>
+                            <SelectItem value="duration">Active for Fixed Duration (Minutes)</SelectItem>
+                          </SelectContent>
+                        </Select>
+
+                        {quizAvailabilityMode === 'scheduled' && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                            <div>
+                              <Label className="text-xs">Opens At</Label>
+                              <Input
+                                type="datetime-local"
+                                value={quizAvailableFrom}
+                                onChange={(e) => setQuizAvailableFrom(e.target.value)}
+                                className="mt-1"
+                              />
+                            </div>
+                            <div>
+                              <Label className="text-xs">Closes At</Label>
+                              <Input
+                                type="datetime-local"
+                                value={quizAvailableUntil}
+                                onChange={(e) => setQuizAvailableUntil(e.target.value)}
+                                className="mt-1"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {quizAvailabilityMode === 'duration' && (
+                          <div className="pt-1">
+                            <Label className="text-xs">Keep Quiz Open For (Minutes)</Label>
+                            <Input
+                              type="number"
+                              min={1}
+                              value={quizAvailabilityDurationMins}
+                              onChange={(e) => setQuizAvailabilityDurationMins(e.target.value)}
+                              className="mt-1 max-w-xs"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   </TabsContent>
 
                   <TabsContent value="questions" className="space-y-4">
-                    <Card className="p-4 bg-secondary/50">
-                      <h4 className="font-medium mb-3">Upload Questions</h4>
-                      <div className="space-y-2">
-                        <div>
-                          <Input
-                            type="file"
-                            accept=".csv,.xlsx,.xls"
-                            onChange={(e: ChangeEvent<HTMLInputElement>) => handleUploadQuestions(e)}
-                          />
+                    <Card className="p-4 bg-secondary/50 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <h4 className="font-medium">Bulk Upload Questions (CSV or Excel)</h4>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => triggerCsvTemplateDownload()}
+                          >
+                            <Download className="w-3.5 h-3.5 mr-1.5" />
+                            CSV Template
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => triggerXlsxTemplateDownload()}
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 mr-1.5" />
+                            Excel (.xlsx) Template
+                          </Button>
                         </div>
-                        <p className="text-xs text-muted-foreground">
-                          Upload a CSV or Excel file with columns: <strong>question, option1, option2, option3, option4, correct_answer</strong> and optional <strong>points</strong>, <strong>explanation</strong>.
-                        </p>
-                        {isParsingQuestions && <p className="text-sm text-muted-foreground">Parsing questions...</p>}
                       </div>
+                      <div className="space-y-2">
+                        <Input
+                          type="file"
+                          accept=".csv,.xlsx,.xls"
+                          onChange={(e: ChangeEvent<HTMLInputElement>) => handleUploadQuestions(e)}
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          Download either template above, fill your questions in the <strong>Questions</strong> sheet (headers: <code>question_number, question_type, question_text, option_a..option_e, correct_answer, explanation, marks, topic</code>), then upload here.
+                        </p>
+                        {isParsingQuestions && <p className="text-sm text-primary">Validating and importing questions...</p>}
+                      </div>
+
+                      {bulkParseResult && (bulkParseResult.fileErrors.length > 0 || bulkParseResult.invalidRows.length > 0) && (
+                        <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30 space-y-2 text-xs">
+                          <p className="font-semibold text-destructive flex items-center gap-1.5">
+                            <AlertCircle className="w-4 h-4" />
+                            Import Validation Issues ({bulkParseResult.invalidRows.length} invalid row(s))
+                          </p>
+                          {bulkParseResult.fileErrors.map((err, i) => (
+                            <p key={i} className="text-destructive">{err}</p>
+                          ))}
+                          {bulkParseResult.invalidRows.slice(0, 8).map((row) => (
+                            <div key={row.rowNumber} className="bg-background/70 p-2 rounded border border-destructive/20">
+                              <span className="font-semibold">Row {row.rowNumber}:</span> {row.questionPreview} —{" "}
+                              <span className="text-destructive">{row.errors.join(" ")}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </Card>
                     <Card className="p-4 bg-secondary/50">
                       <h4 className="font-medium mb-3">Add Question</h4>
@@ -2463,11 +2912,81 @@ export default function STEMChallengeArena() {
 
                     {manualQuestions.length > 0 && (
                       <div className="space-y-2">
-                        <h4 className="font-medium">Added Questions</h4>
+                        <h4 className="font-medium">Questions Preview ({manualQuestions.length})</h4>
                         {manualQuestions.map((q, idx) => (
-                          <Card key={idx} className="p-3 flex items-center justify-between">
-                            <span className="text-sm truncate flex-1">{idx + 1}. {q.question}</span>
-                            <Badge>{q.points} pts</Badge>
+                          <Card key={idx} className="p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-medium flex-1">
+                                {idx + 1}. {q.question}
+                              </span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <Badge variant="secondary">{q.points} pts</Badge>
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="ghost"
+                                  className="h-7 w-7"
+                                  onClick={() => setEditingQuestionIdx(editingQuestionIdx === idx ? null : idx)}
+                                  title="Edit question"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="ghost"
+                                  className="h-7 w-7 text-destructive"
+                                  onClick={() =>
+                                    setManualQuestions((prev) => prev.filter((_, qIdx) => qIdx !== idx))
+                                  }
+                                  title="Remove question"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </Button>
+                              </div>
+                            </div>
+                            {editingQuestionIdx === idx && (
+                              <div className="pt-2 border-t border-border space-y-2">
+                                <Input
+                                  value={q.question}
+                                  onChange={(e) => {
+                                    const copy = [...manualQuestions];
+                                    copy[idx] = { ...copy[idx], question: e.target.value };
+                                    setManualQuestions(copy);
+                                  }}
+                                />
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  {q.options.map((opt, optIdx) => (
+                                    <div key={optIdx} className="flex items-center gap-1.5">
+                                      <Input
+                                        value={opt}
+                                        onChange={(e) => {
+                                          const copy = [...manualQuestions];
+                                          const opts = [...copy[idx].options];
+                                          opts[optIdx] = e.target.value;
+                                          copy[idx] = { ...copy[idx], options: opts };
+                                          setManualQuestions(copy);
+                                        }}
+                                        className="text-xs"
+                                      />
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant={q.correctAnswer === optIdx ? "default" : "outline"}
+                                        className="text-[11px] h-8 px-2"
+                                        onClick={() => {
+                                          const copy = [...manualQuestions];
+                                          copy[idx] = { ...copy[idx], correctAnswer: optIdx };
+                                          setManualQuestions(copy);
+                                        }}
+                                      >
+                                        {String.fromCharCode(65 + optIdx)}
+                                      </Button>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                           </Card>
                         ))}
                       </div>
@@ -2704,6 +3223,168 @@ export default function STEMChallengeArena() {
             </div>
           )}
 
+          {/* Immediate Post-Creation Share & Manage State */}
+          {gameState === "created-share" && createdQuizSummary && (
+            <div className="space-y-6">
+              <Card className="p-6 sm:p-8 text-center space-y-5 bg-gradient-to-br from-primary/10 to-accent/10 border-primary/30">
+                <div className="w-16 h-16 rounded-full bg-primary/15 text-primary flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-8 h-8" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-2xl font-bold text-foreground">Quiz Created & Ready to Share!</h2>
+                  <p className="text-sm text-muted-foreground">
+                    <strong>{createdQuizSummary.title}</strong> • {createdQuizSummary.total_questions} Questions •{" "}
+                    {createdQuizSummary.is_timed ? formatHMS(createdQuizSummary.total_time || 0) : "Untimed"}
+                  </p>
+                </div>
+
+                <div className="max-w-md mx-auto space-y-3 text-left">
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Share Code</Label>
+                    <div className="flex items-center gap-2 mt-1">
+                      <code className="flex-1 text-2xl font-mono font-bold text-primary bg-card border border-border rounded-lg p-3 text-center tracking-widest">
+                        {createdQuizSummary.quiz_code}
+                      </code>
+                      <Button variant="outline" size="icon" onClick={() => shareQuiz(createdQuizSummary.quiz_code)}>
+                        <Copy className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Direct Participant Link</Label>
+                    <div className="flex items-center gap-2 mt-1">
+                      <Input
+                        readOnly
+                        value={`${window.location.origin}/stem-challenge-arena?code=${createdQuizSummary.quiz_code}`}
+                        className="text-xs sm:text-sm"
+                      />
+                      <Button onClick={() => shareQuiz(createdQuizSummary.quiz_code)}>
+                        <Copy className="w-4 h-4 mr-1.5" /> Copy
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap justify-center gap-3 pt-2">
+                  <Button
+                    onClick={() => {
+                      setAnalyticsQuizId(createdQuizSummary.id);
+                      setGameState("analytics");
+                    }}
+                  >
+                    <BarChart3 className="w-4 h-4 mr-2" />
+                    Analytics & Settings
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setQuizCode(createdQuizSummary.quiz_code);
+                      void lookupQuizByCode(createdQuizSummary.quiz_code);
+                      setGameState("join");
+                    }}
+                  >
+                    <Eye className="w-4 h-4 mr-2" />
+                    Preview / Attempt Quiz
+                  </Button>
+                  <Button variant="outline" onClick={() => setGameState("create")}>
+                    <Plus className="w-4 h-4 mr-2" />
+                    Create Another
+                  </Button>
+                  <Button variant="ghost" onClick={() => setGameState("menu")}>
+                    Back to Menu
+                  </Button>
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {/* My Created Quizzes Portal */}
+          {gameState === "my-quizzes" && (
+            <div className="space-y-5">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xl font-bold flex items-center gap-2">
+                    <BarChart3 className="w-5 h-5 text-primary" />
+                    My Created Quizzes & Analytics
+                  </h3>
+                  <p className="text-xs sm:text-sm text-muted-foreground">
+                    Share links immediately, open/close assessments, and inspect detailed participant results.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <Button size="sm" onClick={() => setGameState("create")}>
+                    <Plus className="w-4 h-4 mr-1.5" /> New Quiz
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setGameState("menu")}>
+                    Back
+                  </Button>
+                </div>
+              </div>
+
+              {loadingMyQuizzes ? (
+                <Card className="p-8 text-center text-sm text-muted-foreground">Loading your quizzes...</Card>
+              ) : myQuizzes.length === 0 ? (
+                <Card className="p-8 text-center space-y-3">
+                  <p className="text-sm text-muted-foreground">You haven&apos;t saved or created any quizzes yet.</p>
+                  <Button onClick={() => setGameState("create")}>Create Your First Quiz</Button>
+                </Card>
+              ) : (
+                <div className="space-y-3">
+                  {myQuizzes.map((item) => (
+                    <Card key={item.quiz.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="font-semibold text-base truncate">{item.quiz.title}</h4>
+                          <Badge variant={item.availability?.is_open ? "default" : "destructive"}>
+                            {item.availability?.is_open ? "Open" : item.availability?.reason === "closed" ? "Closed" : "Unavailable"}
+                          </Badge>
+                          {item.quiz.allow_calculator && (
+                            <Badge variant="outline" className="text-[11px]">Calculator On</Badge>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {item.quiz.subject} • Code: <code className="font-mono font-bold text-primary">{item.quiz.quiz_code}</code> •{" "}
+                          {item.question_count} questions • {item.total_attempts} attempt(s) • Avg: {item.average_percentage}%
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <Button size="sm" variant="outline" onClick={() => shareQuiz(item.quiz.quiz_code)}>
+                          <Copy className="w-3.5 h-3.5 mr-1.5" /> Share Link
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            setAnalyticsQuizId(item.quiz.id);
+                            setGameState("analytics");
+                          }}
+                        >
+                          <BarChart3 className="w-3.5 h-3.5 mr-1.5" /> Analytics
+                        </Button>
+                      </div>
+                    </Card>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Detailed Quiz Creator Analytics View */}
+          {gameState === "analytics" && analyticsQuizId && (
+            <QuizCreatorAnalytics
+              quizId={analyticsQuizId}
+              onBack={() => {
+                void fetchMyCreatedQuizzes();
+                setGameState("my-quizzes");
+              }}
+              onQuizUpdated={() => void fetchMyCreatedQuizzes()}
+              onPreviewQuiz={(code) => {
+                setQuizCode(code);
+                void lookupQuizByCode(code);
+                setGameState("join");
+              }}
+            />
+          )}
+
           {/* Join Quiz State */}
           {gameState === "join" && (
             <div className="space-y-6">
@@ -2734,13 +3415,29 @@ export default function STEMChallengeArena() {
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    <div className="bg-secondary/50 p-4 rounded-lg">
-                      <h4 className="text-lg font-semibold">{joinedQuiz.title}</h4>
-                      {joinedQuiz.description && <p className="text-sm text-muted-foreground mt-1">{joinedQuiz.description}</p>}
-                      <div className="flex flex-wrap gap-2 mt-3">
+                    <div className="bg-secondary/50 p-4 rounded-lg space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-lg font-semibold">{joinedQuiz.title}</h4>
+                        {joinedAvailability && (
+                          <Badge variant={joinedAvailability.is_open ? "default" : "destructive"}>
+                            {joinedAvailability.is_open ? "Open for Attempts" : "Closed / Unavailable"}
+                          </Badge>
+                        )}
+                      </div>
+                      {joinedQuiz.description && <p className="text-sm text-muted-foreground">{joinedQuiz.description}</p>}
+                      <div className="flex flex-wrap gap-2 pt-1">
                         <Badge>{joinedQuiz.subject}</Badge>
                         <Badge variant="outline">{joinedQuiz.difficulty}</Badge>
-                        <Badge variant="outline">{questions.length} Questions</Badge>
+                        <Badge variant="outline">{joinedQuiz.total_questions} Questions</Badge>
+                        <Badge variant="outline">
+                          <Clock className="w-3 h-3 mr-1" />
+                          {joinedQuiz.is_timed ? formatHMS(joinedQuiz.total_time || 0) : "Untimed"}
+                        </Badge>
+                        {joinedQuiz.allow_calculator && (
+                          <Badge variant="outline" className="text-primary border-primary/40">
+                            <Calculator className="w-3 h-3 mr-1" /> Calculator Enabled
+                          </Badge>
+                        )}
                       </div>
                       {(joinedQuiz.cash_prize > 0 || joinedQuiz.gift_description) && (
                         <div className="mt-3 p-3 bg-accent/10 rounded-lg">
@@ -2753,12 +3450,66 @@ export default function STEMChallengeArena() {
                         </div>
                       )}
                     </div>
+
+                    {joinedAvailability && !joinedAvailability.is_open ? (
+                      <Card className="p-4 bg-destructive/10 border-destructive/30 text-sm space-y-1">
+                        <p className="font-semibold text-destructive flex items-center gap-2">
+                          <Lock className="w-4 h-4" />
+                          {joinedAvailability.message || "This quiz is not currently accepting attempts."}
+                        </p>
+                        {joinedAvailability.opens_at && (
+                          <p className="text-xs text-muted-foreground">
+                            Scheduled Window: {new Date(joinedAvailability.opens_at).toLocaleString()}
+                            {joinedAvailability.closes_at ? ` – ${new Date(joinedAvailability.closes_at).toLocaleString()}` : ""}
+                          </p>
+                        )}
+                      </Card>
+                    ) : (
+                      <Card className="p-4 border-border/70 space-y-3 bg-card">
+                        <h5 className="font-semibold text-sm">Participant Details</h5>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <Label className="text-xs">Full Name *</Label>
+                            <Input
+                              value={participantFullName}
+                              onChange={(e) => setParticipantFullName(e.target.value)}
+                              placeholder="Enter your full name"
+                              className="mt-1"
+                            />
+                          </div>
+                          <div>
+                            <Label className="text-xs">Class / Level (Optional)</Label>
+                            <Input
+                              value={participantClass}
+                              onChange={(e) => setParticipantClass(e.target.value)}
+                              placeholder="e.g., SS2, Year 1, 300 Level"
+                              className="mt-1"
+                            />
+                          </div>
+                        </div>
+                      </Card>
+                    )}
+
                     <div className="flex gap-3">
-                      <Button onClick={startJoinedQuiz}>
+                      <Button
+                        onClick={() => void startJoinedQuiz()}
+                        disabled={
+                          isLoading ||
+                          Boolean(joinedAvailability && !joinedAvailability.is_open) ||
+                          !participantFullName.trim()
+                        }
+                      >
                         <Zap className="w-4 h-4 mr-2" />
-                        Start Quiz
+                        {isLoading ? "Starting..." : "Start Quiz"}
                       </Button>
-                      <Button variant="outline" onClick={() => { setJoinedQuiz(null); setQuizCode(""); }}>
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          setJoinedQuiz(null);
+                          setJoinedAvailability(null);
+                          setQuizCode("");
+                        }}
+                      >
                         Back
                       </Button>
                     </div>
@@ -2972,24 +3723,41 @@ export default function STEMChallengeArena() {
                 <Progress value={((currentQuestionIndex + 1) / questions.length) * 100} className="h-2" />
               </div>
 
-              <Card className={`p-4 ${timerMode === 'timed' && timeLeft <= 10 ? "bg-destructive/10 border-destructive/50" : "bg-card"}`}>
-                {timerMode === 'timed' ? (
-                  <div className="flex items-center justify-between">
+              <Card className={`p-4 ${timerActive && timeLeft <= 30 ? "bg-destructive/10 border-destructive/50" : "bg-card"}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {timerActive ? (
                     <div className="flex items-center gap-3">
-                      <Clock className={`w-5 h-5 ${timeLeft <= 10 ? "text-destructive" : "text-muted-foreground"}`} />
-                      <span className={`text-2xl font-bold ${timeLeft <= 10 ? "text-destructive" : "text-foreground"}`}>
-                        {timeLeft}s
-                      </span>
+                      <Clock className={`w-5 h-5 ${timeLeft <= 30 ? "text-destructive" : "text-primary"}`} />
+                      <div>
+                        <span className={`text-2xl font-mono font-bold tracking-wider ${timeLeft <= 30 ? "text-destructive" : "text-foreground"}`}>
+                          {formatHMS(timeLeft)}
+                        </span>
+                        <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Time Remaining (HH:MM:SS)</p>
+                      </div>
                     </div>
-                    <Badge variant="outline">{currentQuestion.points} pts</Badge>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between">
+                  ) : (
                     <span className="text-sm text-muted-foreground">Untimed Mode</span>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    {activeQuizAllowCalculator && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={calcOpen ? "default" : "outline"}
+                        onClick={() => setCalcOpen((v) => !v)}
+                        className="gap-1.5"
+                      >
+                        <Calculator className="w-4 h-4" />
+                        Calculator
+                      </Button>
+                    )}
                     <Badge variant="outline">{currentQuestion.points} pts</Badge>
                   </div>
-                )}
+                </div>
               </Card>
+
+              <QuizCalculator open={calcOpen && activeQuizAllowCalculator} onClose={() => setCalcOpen(false)} />
 
               <Card className="p-6 bg-card">
                 <h3 className="text-xl font-semibold mb-6 text-foreground">{currentQuestion.question}</h3>

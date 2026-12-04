@@ -8,11 +8,19 @@ import { Badge } from "@/components/ui/badge";
 import {
   Calendar, Clock, Video, CheckCircle2, ShieldCheck, ArrowLeft,
   Sparkles, AlertCircle, Loader2, BookOpen, User, HelpCircle,
-  FileCheck, Laptop, ExternalLink
+  FileCheck, Laptop, ExternalLink, Bell, Zap
 } from "lucide-react";
 import { toast } from "sonner";
 import { TutorBooking } from "@/types/tutorMarketplace";
 import { verifyTutorBookingAfterCheckout } from "@/lib/tutorService";
+import {
+  syncServerTimeOffset,
+  evaluateJoinAccess,
+  formatCountdownDuration,
+  sendSessionReminderNotification,
+  TUTOR_ROOM_JOIN_WINDOW_MINUTES,
+  type JoinAccessEvaluation,
+} from "@/lib/classroomTiming";
 
 export default function TutorBookingDetail() {
   const { bookingId } = useParams<{ bookingId: string }>();
@@ -24,6 +32,9 @@ export default function TutorBookingDetail() {
   const [booking, setBooking] = useState<TutorBooking | null>(null);
   const [loading, setLoading] = useState(true);
   const [verifyingPayment, setVerifyingPayment] = useState(false);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [joinAccess, setJoinAccess] = useState<JoinAccessEvaluation | null>(null);
+  const [reminderSaved, setReminderSaved] = useState(false);
   const [timeLeft, setTimeLeft] = useState<{
     days: number;
     hours: number;
@@ -190,23 +201,48 @@ export default function TutorBookingDetail() {
     };
   }, [bookingId]);
 
-  // Live countdown timer until scheduledStart
+  // Sync server offset once
+  useEffect(() => {
+    syncServerTimeOffset().then(setServerOffsetMs).catch(() => {});
+  }, []);
+
+  // Live countdown timer until scheduledStart + 8-minute join window check
   useEffect(() => {
     if (!booking?.scheduled_start) return;
 
     const updateCountdown = () => {
-      const now = Date.now();
-      const start = new Date(booking.scheduled_start).getTime();
-      const end = new Date(booking.scheduled_end).getTime();
-      const diff = start - now;
+      const access = evaluateJoinAccess({
+        scheduledStart: booking.scheduled_start,
+        scheduledEnd: booking.scheduled_end,
+        durationMinutes: booking.duration_minutes,
+        status: booking.status,
+        endedAt: booking.ended_at,
+        isInstant: booking.is_instant,
+        isHostBypass: false,
+        joinWindowMinutes: TUTOR_ROOM_JOIN_WINDOW_MINUTES,
+        serverOffsetMs,
+      });
+      setJoinAccess(access);
 
-      if (now > end) {
+      const diff = access.msUntilStart;
+
+      if (access.reason === "ended" || access.reason === "cancelled") {
         setTimeLeft({ days: 0, hours: 0, minutes: 0, seconds: 0, isPast: true, isStartingSoon: false });
         return;
       }
 
-      if (diff <= 0) {
-        // Class is currently ongoing
+      if (access.canJoin && user?.id && !booking.is_instant && booking.status === "scheduled") {
+        void sendSessionReminderNotification({
+          userId: user.id,
+          sessionKey: `bk_open_${booking.id}`,
+          title: `Classroom Open: ${booking.subject}`,
+          message: `Your tutoring classroom with is now open (8 minutes before start). Join now!`,
+          actionUrl: `/tutoring/room/${booking.room_id}`,
+        });
+      }
+
+      if (diff <= 0 || booking.is_instant) {
+        // Class is currently ongoing or instant
         setTimeLeft({ days: 0, hours: 0, minutes: 0, seconds: 0, isPast: false, isStartingSoon: true });
         return;
       }
@@ -216,8 +252,8 @@ export default function TutorBookingDetail() {
       const minutes = Math.floor((diff / (1000 * 60)) % 60);
       const seconds = Math.floor((diff / 1000) % 60);
 
-      // Starting soon if within 15 minutes
-      const isStartingSoon = diff <= 15 * 60 * 1000;
+      // Starting soon if within 8-minute join window
+      const isStartingSoon = access.canJoin;
 
       setTimeLeft({ days, hours, minutes, seconds, isPast: false, isStartingSoon });
     };
@@ -225,7 +261,7 @@ export default function TutorBookingDetail() {
     updateCountdown();
     const interval = setInterval(updateCountdown, 1000);
     return () => clearInterval(interval);
-  }, [booking?.scheduled_start, booking?.scheduled_end]);
+  }, [booking?.id, booking?.scheduled_start, booking?.scheduled_end, booking?.duration_minutes, booking?.status, booking?.ended_at, booking?.is_instant, booking?.subject, booking?.room_id, serverOffsetMs, user?.id]);
 
   if (loading) {
     return (
@@ -317,19 +353,69 @@ export default function TutorBookingDetail() {
               </p>
             </div>
 
-            {/* Quick Action: Join Classroom */}
-            <div className="shrink-0 w-full md:w-auto">
+            {/* Quick Action: Join Classroom (8-min join gate unless instant) */}
+            <div className="shrink-0 w-full md:w-auto flex flex-col gap-2">
               <Button
-                onClick={() => navigate(`/tutoring/room/${booking.room_id}`)}
+                onClick={() => {
+                  if (joinAccess && !joinAccess.canJoin) {
+                    if (joinAccess.reason === "too_early") {
+                      toast.info(
+                        `Student and tutor can join 8 minutes before start (opens in ${formatCountdownDuration(
+                          Math.ceil(joinAccess.msUntilWindowOpens / 1000)
+                        )}).`
+                      );
+                    } else {
+                      toast.error("This session has already ended or been cancelled.");
+                    }
+                    return;
+                  }
+                  navigate(`/tutoring/room/${booking.room_id}`);
+                }}
                 className={`w-full md:w-auto font-bold text-xs h-11 px-6 gap-2 shadow-lg ${
-                  timeLeft.isStartingSoon
+                  joinAccess?.canJoin
                     ? "bg-emerald-500 hover:bg-emerald-600 text-white animate-pulse"
-                    : "bg-primary hover:bg-primary/90 text-primary-foreground glow-primary"
+                    : "bg-secondary text-muted-foreground hover:bg-secondary/80"
                 }`}
               >
-                <Video className="w-4 h-4" />
-                {timeLeft.isStartingSoon ? "Join Live Classroom Now" : "Enter Tutoring Room"}
+                {joinAccess?.canJoin ? <Video className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
+                {joinAccess?.canJoin
+                  ? booking.is_instant
+                    ? "Join Instant Session Now"
+                    : "Join Live Classroom Now"
+                  : joinAccess?.reason === "too_early"
+                  ? `Opens in ${formatCountdownDuration(Math.ceil(joinAccess.msUntilWindowOpens / 1000))}`
+                  : "Session Closed"}
               </Button>
+              {joinAccess?.reason === "too_early" && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={reminderSaved}
+                  onClick={async () => {
+                    if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+                      await Notification.requestPermission().catch(() => {});
+                    }
+                    if (user?.id) {
+                      await sendSessionReminderNotification({
+                        userId: user.id,
+                        sessionKey: `manual_bk_${booking.id}`,
+                        title: `Reminder Set: ${booking.subject}`,
+                        message: `Room opens at ${new Date(joinAccess.unlocksAtMs).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })} (8 mins before start).`,
+                        actionUrl: `/tutoring/booking/${booking.id}`,
+                      });
+                    }
+                    setReminderSaved(true);
+                    toast.success("Reminder alert enabled! We'll notify you when entry opens 8 mins before class.");
+                  }}
+                  className="text-[11px] h-8 gap-1.5 border-amber-500/40 text-amber-400"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  {reminderSaved ? "Reminder Alert Active" : "Notify Me 8m Before"}
+                </Button>
+              )}
             </div>
           </div>
         </Card>

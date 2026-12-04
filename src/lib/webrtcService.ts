@@ -289,6 +289,237 @@ async function reportSelectedCandidatePair(
 // Composite Recording Stream
 // ─────────────────────────────────────────────────────────────────────────────
 
+export interface DynamicMeetingRecorderController {
+  stream: MediaStream;
+  audioContext: AudioContext | null;
+  updateVideoStream: (stream: MediaStream | null, label?: string) => void;
+  syncAudioStreams: (streams: Array<MediaStream | null | undefined>) => number;
+  getConnectedAudioTrackIds: () => string[];
+  stop: () => void;
+}
+
+/**
+ * Dynamic composite recorder for live classes.
+ * Unlike a static track snapshot, this keeps a persistent canvas video compositor
+ * and Web Audio destination node so mid-meeting screen-share switches, late-joining
+ * participants, and unmuted microphones are all captured seamlessly.
+ */
+export function createDynamicMeetingRecorder(options?: {
+  width?: number;
+  height?: number;
+  fps?: number;
+  initialLabel?: string;
+}): DynamicMeetingRecorderController {
+  const width = options?.width ?? 1280;
+  const height = options?.height ?? 720;
+  const fps = options?.fps ?? 24;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+
+  const backingVideo = document.createElement("video");
+  backingVideo.muted = true;
+  backingVideo.playsInline = true;
+  backingVideo.autoplay = true;
+
+  let currentVideoStream: MediaStream | null = null;
+  let currentLabel = options?.initialLabel || "STEM Genius Live Classroom";
+  let rafId: number | null = null;
+  let fallbackInterval: ReturnType<typeof setInterval> | null = null;
+  let stopped = false;
+
+  const drawFrame = () => {
+    if (stopped || !ctx) return;
+
+    const liveVideoTrack = currentVideoStream
+      ?.getVideoTracks()
+      .find((t) => t.readyState === "live" && t.enabled);
+
+    if (
+      liveVideoTrack &&
+      backingVideo.readyState >= 2 &&
+      backingVideo.videoWidth > 0 &&
+      backingVideo.videoHeight > 0
+    ) {
+      ctx.fillStyle = "#06080f";
+      ctx.fillRect(0, 0, width, height);
+
+      // Preserve aspect ratio (contain) so screen shares and cameras are never cropped
+      const scale = Math.min(
+        width / backingVideo.videoWidth,
+        height / backingVideo.videoHeight
+      );
+      const drawW = backingVideo.videoWidth * scale;
+      const drawH = backingVideo.videoHeight * scale;
+      const dx = (width - drawW) / 2;
+      const dy = (height - drawH) / 2;
+      ctx.drawImage(backingVideo, dx, dy, drawW, drawH);
+
+      if (currentLabel) {
+        ctx.fillStyle = "rgba(6, 10, 20, 0.72)";
+        ctx.fillRect(16, height - 48, Math.min(width - 32, 460), 32);
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "600 15px system-ui, -apple-system, sans-serif";
+        ctx.fillText(currentLabel.slice(0, 56), 28, height - 27);
+      }
+    } else {
+      ctx.fillStyle = "#0b1120";
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(width / 2 - 220, height / 2 - 64, 440, 128);
+      ctx.strokeStyle = "rgba(139, 92, 246, 0.5)";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(width / 2 - 220, height / 2 - 64, 440, 128);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "700 22px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("STEM Genius Live Recording", width / 2, height / 2 - 10);
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "500 15px system-ui, -apple-system, sans-serif";
+      ctx.fillText(currentLabel.slice(0, 60), width / 2, height / 2 + 24);
+      ctx.textAlign = "left";
+    }
+  };
+
+  // Drive canvas at steady frame rate even when tab loses focus
+  fallbackInterval = setInterval(drawFrame, Math.round(1000 / fps));
+  const tick = () => {
+    if (stopped) return;
+    drawFrame();
+    rafId = requestAnimationFrame(tick);
+  };
+  if (typeof requestAnimationFrame === "function") {
+    rafId = requestAnimationFrame(tick);
+  }
+
+  let audioCtx: AudioContext | null = null;
+  let audioDest: MediaStreamAudioDestinationNode | null = null;
+  const connectedSources = new Map<
+    string,
+    { track: MediaStreamTrack; source: MediaStreamAudioSourceNode }
+  >();
+
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (AudioCtx) {
+      audioCtx = new AudioCtx();
+      if (audioCtx.state === "suspended") {
+        void audioCtx.resume().catch(() => {});
+      }
+      audioDest = audioCtx.createMediaStreamDestination();
+    }
+  } catch (err) {
+    console.warn("[Recording] Dynamic AudioContext unavailable:", err);
+  }
+
+  const outputStream = new MediaStream();
+  if (typeof (canvas as any).captureStream === "function") {
+    const canvasStream = canvas.captureStream(fps);
+    canvasStream.getVideoTracks().forEach((vt) => outputStream.addTrack(vt));
+  }
+  if (audioDest) {
+    audioDest.stream.getAudioTracks().forEach((at) => outputStream.addTrack(at));
+  }
+
+  const updateVideoStream = (stream: MediaStream | null, label?: string) => {
+    if (label) currentLabel = label;
+    if (currentVideoStream !== stream) {
+      currentVideoStream = stream;
+      backingVideo.srcObject = stream;
+      if (stream) {
+        backingVideo.play().catch(() => {});
+      }
+      console.info(
+        `[Recording] Stage video updated: ${stream ? "active stream" : "audio-only placeholder"} (${currentLabel})`
+      );
+    }
+  };
+
+  const syncAudioStreams = (streams: Array<MediaStream | null | undefined>): number => {
+    if (!audioCtx || !audioDest || stopped) return connectedSources.size;
+
+    const liveAudioTracks = new Map<string, MediaStreamTrack>();
+    for (const s of streams) {
+      if (!s) continue;
+      for (const t of s.getAudioTracks()) {
+        if (t.readyState === "live" && t.enabled) {
+          liveAudioTracks.set(t.id, t);
+        }
+      }
+    }
+
+    // Disconnect audio tracks that ended or were disabled
+    for (const [trackId, entry] of connectedSources.entries()) {
+      if (!liveAudioTracks.has(trackId)) {
+        try {
+          entry.source.disconnect();
+        } catch {
+          // ignore disconnect errors
+        }
+        connectedSources.delete(trackId);
+      }
+    }
+
+    // Connect newly available live audio tracks
+    for (const [trackId, track] of liveAudioTracks.entries()) {
+      if (!connectedSources.has(trackId)) {
+        try {
+          const source = audioCtx.createMediaStreamSource(new MediaStream([track]));
+          source.connect(audioDest);
+          connectedSources.set(trackId, { track, source });
+        } catch (err) {
+          console.warn(`[Recording] Failed adding audio track ${trackId}:`, err);
+        }
+      }
+    }
+
+    return connectedSources.size;
+  };
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (fallbackInterval !== null) {
+      clearInterval(fallbackInterval);
+      fallbackInterval = null;
+    }
+    for (const entry of connectedSources.values()) {
+      try {
+        entry.source.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    connectedSources.clear();
+    backingVideo.srcObject = null;
+    outputStream.getVideoTracks().forEach((t) => {
+      try {
+        t.stop();
+      } catch {
+        // ignore
+      }
+    });
+    if (audioCtx && audioCtx.state !== "closed") {
+      audioCtx.close().catch(() => {});
+    }
+  };
+
+  return {
+    stream: outputStream,
+    audioContext: audioCtx,
+    updateVideoStream,
+    syncAudioStreams,
+    getConnectedAudioTrackIds: () => Array.from(connectedSources.keys()),
+    stop,
+  };
+}
+
 /**
  * Mix multiple media streams (audio + video) into a composite stream for recording.
  * Uses Web Audio API to merge multiple audio sources into a single track.
@@ -394,10 +625,27 @@ export async function captureScreenShareStream(): Promise<MediaStream> {
   let lastError: unknown = null;
   for (let i = 0; i < constraintAttempts.length; i++) {
     try {
-      return await navigator.mediaDevices.getDisplayMedia(constraintAttempts[i]);
+      const stream = await navigator.mediaDevices.getDisplayMedia(constraintAttempts[i]);
+      const vTrack = stream.getVideoTracks()[0];
+      if (vTrack && "contentHint" in vTrack) {
+        try {
+          vTrack.contentHint = "detail";
+        } catch {
+          // optional hint
+        }
+      }
+      console.info("[ScreenShare] Capture succeeded", {
+        attempt: i + 1,
+        videoTracks: stream.getVideoTracks().length,
+        audioTracks: stream.getAudioTracks().length,
+        label: vTrack?.label,
+        settings: vTrack?.getSettings?.(),
+      });
+      return stream;
     } catch (err) {
       lastError = err;
       const errName = (err as { name?: string } | null)?.name;
+      console.warn(`[ScreenShare] Capture attempt ${i + 1} failed (${errName || "unknown"}):`, err);
       // Do not re-open the OS share picker if the user explicitly cancelled or denied permission
       if (errName === "NotAllowedError" || errName === "AbortError" || errName === "PermissionDeniedError") {
         throw err;
@@ -451,6 +699,11 @@ export async function syncPeerSendersAndRenegotiate(
       await existingSender.replaceTrack(track).catch((err) => {
         console.warn(`[WebRTC] replaceTrack(${kind}) failed:`, err);
       });
+      console.debug(`[WebRTC] replaceTrack(${kind})`, {
+        hasTrack: Boolean(track),
+        trackId: track?.id ?? null,
+        direction: matchedTransceiver?.direction ?? null,
+      });
       if (
         track &&
         matchedTransceiver &&
@@ -467,6 +720,7 @@ export async function syncPeerSendersAndRenegotiate(
     } else if (track && stream) {
       pc.addTrack(track, stream);
       needsRenegotiation = true;
+      console.debug(`[WebRTC] addTrack(${kind}) queued renegotiation`, { trackId: track.id });
     }
   };
 

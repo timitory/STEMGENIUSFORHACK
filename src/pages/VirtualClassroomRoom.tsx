@@ -27,18 +27,20 @@ import {
   HelpCircle, Users, LogOut, Radio, ThumbsUp, Send, CheckCircle2,
   AlertCircle, Sparkles, Loader2, Volume2, Maximize2, ShieldCheck,
   Disc, Info, ChevronRight, X, Lock, KeyRound, FileUp, Download, Square, ScreenShare,
-  Clock, RefreshCw, Image as ImageIcon, PlusCircle, Wifi, MoreVertical
+  Clock, RefreshCw, Image as ImageIcon, PlusCircle, Wifi, MoreVertical, Bell
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   createPeerConnection,
   createMeetingRecordingStream,
+  createDynamicMeetingRecorder,
   fetchIceServers,
   captureScreenShareStream,
   isScreenShareSupported,
   syncPeerSendersAndRenegotiate,
   type IceServerConfig,
   type ConnectionDiagnostics,
+  type DynamicMeetingRecorderController,
 } from "@/lib/webrtcService";
 import {
   fetchClassByRoomId,
@@ -61,8 +63,12 @@ import {
 import {
   syncServerTimeOffset,
   computeSessionCountdown,
+  evaluateJoinAccess,
   formatCountdownDuration,
+  sendSessionReminderNotification,
+  VIRTUAL_CLASS_JOIN_WINDOW_MINUTES,
   type SessionCountdownState,
+  type JoinAccessEvaluation,
 } from "@/lib/classroomTiming";
 import {
   SharedContentLightbox,
@@ -284,6 +290,7 @@ export default function VirtualClassroomRoom() {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const dynamicRecorderRef = useRef<DynamicMeetingRecorderController | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordingTimerRef = useRef<any>(null);
   const [isUploadingResource, setIsUploadingResource] = useState(false);
@@ -309,6 +316,8 @@ export default function VirtualClassroomRoom() {
   // Authoritative server-synced classroom countdown
   const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
   const [countdown, setCountdown] = useState<SessionCountdownState | null>(null);
+  const [joinAccess, setJoinAccess] = useState<JoinAccessEvaluation | null>(null);
+  const [reminderEnabled, setReminderEnabled] = useState(false);
   const [isExtendingSession, setIsExtendingSession] = useState(false);
   const autoCompletionTriggeredRef = useRef(false);
 
@@ -346,6 +355,11 @@ export default function VirtualClassroomRoom() {
     hasAudio?: boolean;
   }>>([]);
   const [activeScreenSharer, setActiveScreenSharer] = useState<{ userId: string; name: string } | null>(null);
+  const activeScreenSharersMapRef = useRef<Map<string, { userId: string; name: string }>>(new Map());
+  const autoReconnectAttemptsRef = useRef<Map<string, { count: number; lastAt: number }>>(new Map());
+  const recentPeerOfferAtRef = useRef<Map<string, number>>(new Map());
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
   const channelRef = useRef<any>(null);
   const profileNameRef = useRef<string>("Participant");
   const canSpeakRef = useRef<boolean>(false);
@@ -407,11 +421,11 @@ export default function VirtualClassroomRoom() {
   // Active side panel
   const [activeTab, setActiveTab] = useState<"chat" | "qa" | "participants" | "queue">("chat");
 
-  // Load session & room
+  // Load session & room (keyed solely by roomId so router updates never re-initialize media)
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (!session?.user) {
-        navigate("/auth");
+        navigateRef.current("/auth");
         return;
       }
       setUser(session.user);
@@ -433,11 +447,15 @@ export default function VirtualClassroomRoom() {
           console.debug("Recorder stop notice:", err);
         }
       }
+      if (dynamicRecorderRef.current) {
+        dynamicRecorderRef.current.stop();
+        dynamicRecorderRef.current = null;
+      }
       if (recordingTimerRef.current) {
         clearInterval(recordingTimerRef.current);
       }
     };
-  }, [roomId, navigate]);
+  }, [roomId]);
 
   const loadClassData = async (userId: string) => {
     if (!roomId) return;
@@ -476,14 +494,26 @@ export default function VirtualClassroomRoom() {
         }
       }
 
-      // Compute initial persistent countdown state immediately
-      setCountdown(
-        computeSessionCountdown({
+      // Compute initial persistent countdown & 5-minute participant join access immediately
+      const initCountdown = computeSessionCountdown({
+        scheduledStart: cls.scheduled_start,
+        scheduledEnd: cls.scheduled_end,
+        durationMinutes: cls.duration_minutes,
+        status: cls.status,
+        endedAt: cls.actual_ended_at,
+        serverOffsetMs: offset,
+      });
+      setCountdown(initCountdown);
+      setJoinAccess(
+        evaluateJoinAccess({
           scheduledStart: cls.scheduled_start,
           scheduledEnd: cls.scheduled_end,
           durationMinutes: cls.duration_minutes,
           status: cls.status,
           endedAt: cls.actual_ended_at,
+          isInstant: cls.is_instant,
+          isHostBypass: isUserHost,
+          joinWindowMinutes: VIRTUAL_CLASS_JOIN_WINDOW_MINUTES,
           serverOffsetMs: offset,
         })
       );
@@ -577,7 +607,7 @@ export default function VirtualClassroomRoom() {
   const syncLocalTracksToPeers = async (
     overrideScreenSharing?: boolean
   ) => {
-    const sharingNow = overrideScreenSharing ?? isScreenSharing;
+    const sharingNow = overrideScreenSharing ?? mediaStateRef.current.isScreenSharing;
     const activeVideoTrack = sharingNow
       ? screenStreamRef.current?.getVideoTracks()[0] || null
       : localStreamRef.current?.getVideoTracks()[0] || null;
@@ -586,6 +616,13 @@ export default function VirtualClassroomRoom() {
       : localStreamRef.current;
     const activeAudioTrack = localStreamRef.current?.getAudioTracks()[0] || null;
     const activeAudioStream = localStreamRef.current;
+
+    console.debug("[WebRTC] syncLocalTracksToPeers", {
+      peerCount: peerConnectionsRef.current.size,
+      sharingNow,
+      hasVideoTrack: Boolean(activeVideoTrack),
+      hasAudioTrack: Boolean(activeAudioTrack),
+    });
 
     for (const [remoteUserId, pc] of peerConnectionsRef.current.entries()) {
       await syncPeerSendersAndRenegotiate(pc, {
@@ -644,6 +681,31 @@ export default function VirtualClassroomRoom() {
         serverOffsetMs,
       });
       setCountdown(next);
+
+      const nextAccess = evaluateJoinAccess({
+        scheduledStart: virtualClass.scheduled_start,
+        scheduledEnd: virtualClass.scheduled_end,
+        durationMinutes: virtualClass.duration_minutes,
+        status: virtualClass.status,
+        endedAt: virtualClass.actual_ended_at,
+        isInstant: virtualClass.is_instant,
+        isHostBypass: isHostRef.current,
+        joinWindowMinutes: VIRTUAL_CLASS_JOIN_WINDOW_MINUTES,
+        serverOffsetMs,
+      });
+      setJoinAccess((prev) => {
+        if (prev?.reason === "too_early" && nextAccess.canJoin && user?.id) {
+          toast.success("Classroom entry window is now open!");
+          void sendSessionReminderNotification({
+            userId: user.id,
+            sessionKey: `vc_unlock_${virtualClass.id}`,
+            title: `Class Open: ${virtualClass.title}`,
+            message: "The 5-minute join window is open. Joining live classroom now.",
+            actionUrl: `/virtual-classes/room/${virtualClass.room_id}`,
+          });
+        }
+        return nextAccess;
+      });
 
       // Automatically execute completion workflow when an active live session hits zero
       if (
@@ -705,6 +767,14 @@ export default function VirtualClassroomRoom() {
   ]);
 
   // Live audio level speaking detector across local + remote participants
+  // Keyed only by actual audio track IDs so video/screen-share metadata changes never recreate AudioContext.
+  const audioTrackMonitorKey = [
+    micActive ? (localStreamRef.current?.getAudioTracks().map((t) => t.id).join(",") || "mic-on") : "mic-off",
+    ...remotePeers.map(
+      (p) => `${p.userId}:${p.stream.getAudioTracks().map((t) => `${t.id}-${t.readyState}`).join(",")}`
+    ),
+  ].join("|");
+
   useEffect(() => {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioCtx) return;
@@ -772,38 +842,66 @@ export default function VirtualClassroomRoom() {
       });
       if (ctx) ctx.close().catch(() => {});
     };
-  }, [remotePeers, micActive, user?.id]);
+  }, [audioTrackMonitorKey, user?.id]);
 
-  // Setup Supabase Realtime channel with Presence and broadcast sync
+  // Setup Supabase Realtime channel with Presence and broadcast sync (following Tutor Marketplace's
+  // proven startup order: await ICE/TURN config BEFORE subscribing and use stable refs to prevent teardowns)
+  const isRoomLockedEarly = Boolean(!isHost && joinAccess?.reason === "too_early");
+  const canConnectRealtime = Boolean(
+    virtualClass?.id && user?.id && joinAccess !== null && !isRoomLockedEarly
+  );
   useEffect(() => {
-    if (!virtualClass?.id || !user?.id) return;
+    if (!canConnectRealtime || !virtualClass?.id || !user?.id) return;
 
     const classId = virtualClass.id;
     const roomSlug = virtualClass.room_id;
     const hostId = virtualClass.host_id;
-
-    // Fetch TURN + STUN ICE config from backend before setting up any peer connections.
-    // We do this once per room join; the result is cached in webrtcService.
-    fetchIceServers().then((cfg) => {
-      iceConfigRef.current = cfg;
-      console.info(
-        `[Webinar] ICE servers ready — hasTurn=${cfg.hasTurn}, count=${cfg.iceServers.length}`
-      );
-    });
-
-    const channelName = `webinar-${classId}`;
-    const channel = supabase.channel(channelName, {
-      config: { presence: { key: user.id } },
-    });
-    channelRef.current = channel;
+    const userId = user.id;
+    let isDisposed = false;
+    let activeChannel: ReturnType<typeof supabase.channel> | null = null;
+    const disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
     const getCompositeLocalStream = () => {
       const tracks: MediaStreamTrack[] = [];
-      const videoTrack = screenStreamRef.current?.getVideoTracks()[0] || localStreamRef.current?.getVideoTracks()[0];
+      const videoTrack = mediaStateRef.current.isScreenSharing
+        ? screenStreamRef.current?.getVideoTracks()[0]
+        : localStreamRef.current?.getVideoTracks()[0];
       const audioTrack = localStreamRef.current?.getAudioTracks()[0];
-      if (videoTrack) tracks.push(videoTrack);
-      if (audioTrack) tracks.push(audioTrack);
+      if (videoTrack && videoTrack.readyState === "live") tracks.push(videoTrack);
+      if (audioTrack && audioTrack.readyState === "live") tracks.push(audioTrack);
       return tracks.length > 0 ? new MediaStream(tracks) : null;
+    };
+
+    const scheduleIceRestartOffer = (remoteUserId: string, pc: RTCPeerConnection, reason: string) => {
+      if (isDisposed || !activeChannel || pc.connectionState === "closed") return;
+      const now = Date.now();
+      const rec = autoReconnectAttemptsRef.current.get(remoteUserId) ?? { count: 0, lastAt: 0 };
+      if (rec.count >= 2 || now - rec.lastAt < 6000) return;
+
+      autoReconnectAttemptsRef.current.set(remoteUserId, { count: rec.count + 1, lastAt: now });
+      console.warn(`[Webinar] Scheduling ICE restart for ${remoteUserId} (${reason}, attempt ${rec.count + 1})`);
+      void (async () => {
+        try {
+          if (isDisposed || pc.connectionState === "closed") return;
+          pc.restartIce();
+          if (pc.signalingState === "stable" && activeChannel) {
+            const offer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(offer);
+            activeChannel.send({
+              type: "broadcast",
+              event: "webrtc_offer",
+              payload: {
+                fromUserId: userId,
+                toUserId: remoteUserId,
+                name: profileNameRef.current,
+                sdp: offer,
+              },
+            });
+          }
+        } catch (err) {
+          console.warn(`[Webinar] Auto ICE restart failed for ${remoteUserId}:`, err);
+        }
+      })();
     };
 
     // Helper to setup a peer connection to a remote participant
@@ -850,10 +948,10 @@ export default function VirtualClassroomRoom() {
             refreshRemotePeer();
           },
           (candidate) => {
-            channel.send({
+            activeChannel?.send({
               type: "broadcast",
               event: "webrtc_ice_candidate",
-              payload: { fromUserId: user.id, toUserId: remoteUserId, candidate },
+              payload: { fromUserId: userId, toUserId: remoteUserId, candidate },
             });
           },
           (state) => {
@@ -862,10 +960,38 @@ export default function VirtualClassroomRoom() {
               next.set(remoteUserId, state);
               return next;
             });
-            if (state === "disconnected" || state === "failed") {
-              console.warn(`[Webinar] Peer ${remoteUserId} connection state: ${state}`);
-            }
-            if (state === "closed") {
+
+            const pendingTimer = disconnectTimers.get(remoteUserId);
+            if (state === "connected") {
+              if (pendingTimer) {
+                clearTimeout(pendingTimer);
+                disconnectTimers.delete(remoteUserId);
+              }
+              autoReconnectAttemptsRef.current.set(remoteUserId, { count: 0, lastAt: 0 });
+            } else if (state === "disconnected") {
+              console.warn(`[Webinar] Peer ${remoteUserId} disconnected; monitoring recovery...`);
+              if (!pendingTimer) {
+                disconnectTimers.set(
+                  remoteUserId,
+                  setTimeout(() => {
+                    disconnectTimers.delete(remoteUserId);
+                    if (pc && (pc.connectionState === "disconnected" || pc.connectionState === "failed")) {
+                      scheduleIceRestartOffer(remoteUserId, pc, "prolonged-disconnect");
+                    }
+                  }, 4500)
+                );
+              }
+            } else if (state === "failed") {
+              if (pendingTimer) {
+                clearTimeout(pendingTimer);
+                disconnectTimers.delete(remoteUserId);
+              }
+              scheduleIceRestartOffer(remoteUserId, pc!, "connection-failed");
+            } else if (state === "closed") {
+              if (pendingTimer) {
+                clearTimeout(pendingTimer);
+                disconnectTimers.delete(remoteUserId);
+              }
               peerConnectionsRef.current.delete(remoteUserId);
               remoteStreamsRef.current.delete(remoteUserId);
               pendingIceCandidatesRef.current.delete(remoteUserId);
@@ -886,338 +1012,397 @@ export default function VirtualClassroomRoom() {
       return pc;
     };
 
-    // WebRTC Signalling Handlers
-    channel
-      .on("broadcast", { event: "webrtc_peer_join" }, async ({ payload }) => {
-        if (!user || payload.userId === user.id) return;
-        const pc = getOrCreatePeerConnection(payload.userId, payload.name);
-        // Ensure new joiner appears in remotePeers even before sending tracks
-        setRemotePeers((prev) => {
-          if (prev.some((p) => p.userId === payload.userId)) return prev;
-          const emptyStream = remoteStreamsRef.current.get(payload.userId) ?? new MediaStream();
-          remoteStreamsRef.current.set(payload.userId, emptyStream);
-          return [
-            ...prev,
-            {
-              userId: payload.userId,
-              name: payload.name || "Participant",
-              stream: emptyStream,
-              isHost: hostId === payload.userId,
-              hasVideo: false,
-            },
-          ];
-        });
-        try {
-          if (pc.signalingState !== "stable") return;
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          channel.send({
-            type: "broadcast",
-            event: "webrtc_offer",
-            payload: {
-              fromUserId: user.id,
-              toUserId: payload.userId,
-              name: profileNameRef.current,
-              sdp: offer,
-            },
-          });
-        } catch (err) {
-          console.warn("Error creating WebRTC offer:", err);
-        }
-      })
-      .on("broadcast", { event: "webrtc_offer" }, async ({ payload }) => {
-        if (!user || payload.toUserId !== user.id) return;
-        const pc = getOrCreatePeerConnection(payload.fromUserId, payload.name);
-        try {
-          const isPolite = user.id < payload.fromUserId;
-          if (pc.signalingState !== "stable") {
-            if (!isPolite) {
-              // Impolite peer ignores colliding offer
-              return;
-            }
-            await pc.setLocalDescription({ type: "rollback" } as RTCSessionDescriptionInit);
-          }
-          await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-          await flushPendingIceCandidates(payload.fromUserId, pc);
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          channel.send({
-            type: "broadcast",
-            event: "webrtc_answer",
-            payload: { fromUserId: user.id, toUserId: payload.fromUserId, sdp: answer },
-          });
-        } catch (err) {
-          console.warn("Error handling WebRTC offer:", err);
-        }
-      })
-      .on("broadcast", { event: "webrtc_answer" }, async ({ payload }) => {
-        if (!user || payload.toUserId !== user.id) return;
-        const pc = peerConnectionsRef.current.get(payload.fromUserId);
-        if (pc && pc.signalingState === "have-local-offer") {
-          try {
-            await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-            await flushPendingIceCandidates(payload.fromUserId, pc);
-          } catch (err) {
-            console.warn("Error setting remote answer:", err);
-          }
-        }
-      })
-      .on("broadcast", { event: "webrtc_ice_candidate" }, async ({ payload }) => {
-        if (!user || payload.toUserId !== user.id || !payload.candidate) return;
-        const pc = peerConnectionsRef.current.get(payload.fromUserId);
-        if (pc && pc.remoteDescription) {
-          try {
-            await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
-          } catch (err) {
-            console.warn("Error adding ICE candidate:", err);
-          }
-        } else {
-          const existing = pendingIceCandidatesRef.current.get(payload.fromUserId) ?? [];
-          existing.push(payload.candidate);
-          pendingIceCandidatesRef.current.set(payload.fromUserId, existing);
-        }
-      })
-      .on("broadcast", { event: "media_state_updated" }, ({ payload }) => {
-        setRemotePeers((prev) =>
-          prev.map((p) =>
-            p.userId === payload.userId
-              ? {
-                  ...p,
-                  hasVideo: payload.hasVideo ?? p.hasVideo,
-                  hasAudio: payload.hasAudio ?? p.hasAudio,
-                  isScreenSharing: payload.isScreenSharing ?? p.isScreenSharing,
-                }
-              : p
-          )
-        );
-      })
-      .on("broadcast", { event: "screen_share_status" }, ({ payload }) => {
-        if (payload.isSharing) {
-          setActiveScreenSharer({ userId: payload.userId, name: payload.userName });
-        } else {
-          setActiveScreenSharer((prev) =>
-            prev?.userId === payload.userId ? null : prev
-          );
-        }
-        setRemotePeers((prev) =>
-          prev.map((p) =>
-            p.userId === payload.userId ? { ...p, isScreenSharing: Boolean(payload.isSharing) } : p
-          )
-        );
-      })
-      .on("broadcast", { event: "host_media_control" }, ({ payload }) => {
-        if (!user || payload.targetUserId !== user.id) return;
-        if (payload.action === "mute_mic") {
-          setMutedParticipantIds((prev) => (prev.includes(user.id) ? prev : [...prev, user.id]));
-          if (localStreamRef.current) {
-            localStreamRef.current.getAudioTracks().forEach((t) => {
-              t.enabled = false;
-            });
-          }
-          setMicActive(false);
-          channel.send({
-            type: "broadcast",
-            event: "media_state_updated",
-            payload: { userId: user.id, hasAudio: false },
-          });
-          toast.warning("Your microphone was muted by the host.");
-        } else if (payload.action === "allow_mic") {
-          setMutedParticipantIds((prev) => prev.filter((id) => id !== user.id));
-          toast.success("Host restored your microphone permission.");
-        } else if (payload.action === "revoke_screen") {
-          setBlockedScreenShareIds((prev) => (prev.includes(user.id) ? prev : [...prev, user.id]));
-          if (screenStreamRef.current) {
-            screenStreamRef.current.getTracks().forEach((t) => t.stop());
-            screenStreamRef.current = null;
-            setIsScreenSharing(false);
-            setActiveScreenSharer((prev) => (prev?.userId === user.id ? null : prev));
-            channel.send({
-              type: "broadcast",
-              event: "screen_share_status",
-              payload: { isSharing: false, userId: user.id },
-            });
-          }
-          toast.warning("Host disabled screen sharing for your account.");
-        } else if (payload.action === "allow_screen") {
-          setBlockedScreenShareIds((prev) => prev.filter((id) => id !== user.id));
-          toast.success("Host allowed screen sharing for your account.");
-        }
-      })
-      .on("broadcast", { event: "room_permissions_updated" }, ({ payload }) => {
-        if (typeof payload.allowParticipantScreenShare === "boolean") {
-          setAllowParticipantScreenShare(payload.allowParticipantScreenShare);
-          if (!payload.allowParticipantScreenShare && !isHostRef.current && screenStreamRef.current) {
-            screenStreamRef.current.getTracks().forEach((t) => t.stop());
-            screenStreamRef.current = null;
-            setIsScreenSharing(false);
-            setActiveScreenSharer((prev) => (prev?.userId === user.id ? null : prev));
-            toast.warning("Host restricted screen sharing to host only.");
-          }
-        }
-      })
-      .on("broadcast", { event: "session_extended" }, ({ payload }) => {
-        setVirtualClass((prev) =>
-          prev
-            ? {
-                ...prev,
-                duration_minutes: payload.durationMinutes,
-                scheduled_end: payload.scheduledEnd,
-              }
-            : prev
-        );
-        toast.info(`Host extended the session by ${payload.addedMinutes} minutes.`);
-      })
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "virtual_classes",
-          filter: `id=eq.${classId}`,
-        },
-        (payload) => {
-          const updated = payload.new as Partial<VirtualClass>;
-          setVirtualClass((prev) => (prev ? { ...prev, ...updated } : prev));
-          if (typeof updated.allow_participant_screen_share === "boolean") {
-            setAllowParticipantScreenShare(updated.allow_participant_screen_share);
-          }
-          if (Array.isArray(updated.muted_participant_ids)) {
-            setMutedParticipantIds(updated.muted_participant_ids);
-          }
-          if (Array.isArray(updated.blocked_screen_share_ids)) {
-            setBlockedScreenShareIds(updated.blocked_screen_share_ids);
-          }
-        }
+    const startChannel = async () => {
+      // Await TURN + STUN config BEFORE opening signalling so every RTCPeerConnection gets TURN relay support
+      const cfg = await fetchIceServers();
+      if (isDisposed) return;
+      iceConfigRef.current = cfg;
+      console.info(
+        `[Webinar] ICE servers ready — hasTurn=${cfg.hasTurn}, count=${cfg.iceServers.length}`
       );
 
-    // Real Presence tracking
-    channel
-      .on("presence", { event: "sync" }, () => {
-        const state = channel.presenceState() as Record<string, any[]>;
-        const roster: Array<{
-          userId: string;
-          name: string;
-          isHost: boolean;
-          micActive: boolean;
-          videoActive: boolean;
-          isScreenSharing: boolean;
-        }> = [];
-        Object.entries(state).forEach(([key, entries]) => {
-          const latest = entries[entries.length - 1] || {};
-          roster.push({
-            userId: latest.userId || key,
-            name: latest.name || "Participant",
-            isHost: Boolean(latest.isHost || latest.userId === hostId),
-            micActive: Boolean(latest.micActive),
-            videoActive: Boolean(latest.videoActive),
-            isScreenSharing: Boolean(latest.isScreenSharing),
-          });
-        });
-        setPresenceParticipants(roster);
+      const channelName = `webinar-${classId}`;
+      const channel = supabase.channel(channelName, {
+        config: { presence: { key: userId } },
+      });
+      activeChannel = channel;
+      channelRef.current = channel;
 
-        const presenceSharer = roster.find((r) => r.isScreenSharing && r.userId !== user?.id);
-        if (presenceSharer) {
-          setActiveScreenSharer((prev) => prev ?? { userId: presenceSharer.userId, name: presenceSharer.name });
+      // WebRTC Signalling Handlers
+      channel
+        .on("broadcast", { event: "webrtc_peer_join" }, async ({ payload }) => {
+          if (payload.userId === userId) return;
+          const now = Date.now();
+          const lastOfferAt = recentPeerOfferAtRef.current.get(payload.userId) ?? 0;
+          const pc = getOrCreatePeerConnection(payload.userId, payload.name);
+
+          // Ensure new joiner appears in remotePeers even before sending tracks
+          setRemotePeers((prev) => {
+            if (prev.some((p) => p.userId === payload.userId)) return prev;
+            const emptyStream = remoteStreamsRef.current.get(payload.userId) ?? new MediaStream();
+            remoteStreamsRef.current.set(payload.userId, emptyStream);
+            return [
+              ...prev,
+              {
+                userId: payload.userId,
+                name: payload.name || "Participant",
+                stream: emptyStream,
+                isHost: hostId === payload.userId,
+                hasVideo: false,
+              },
+            ];
+          });
+
+          // Skip duplicate rapid offers if peer already has a live connected/connecting exchange
+          if (
+            pc.connectionState === "connected" &&
+            pc.signalingState === "stable" &&
+            now - lastOfferAt < 4000
+          ) {
+            return;
+          }
+
+          try {
+            if (pc.signalingState !== "stable") return;
+            recentPeerOfferAtRef.current.set(payload.userId, now);
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            channel.send({
+              type: "broadcast",
+              event: "webrtc_offer",
+              payload: {
+                fromUserId: userId,
+                toUserId: payload.userId,
+                name: profileNameRef.current,
+                sdp: offer,
+              },
+            });
+          } catch (err) {
+            console.warn("Error creating WebRTC offer:", err);
+          }
+        })
+        .on("broadcast", { event: "webrtc_offer" }, async ({ payload }) => {
+          if (payload.toUserId !== userId) return;
+          const pc = getOrCreatePeerConnection(payload.fromUserId, payload.name);
+          try {
+            const isPolite = userId < payload.fromUserId;
+            if (pc.signalingState !== "stable") {
+              if (!isPolite) {
+                return;
+              }
+              await pc.setLocalDescription({ type: "rollback" } as RTCSessionDescriptionInit);
+            }
+            await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+            await flushPendingIceCandidates(payload.fromUserId, pc);
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            channel.send({
+              type: "broadcast",
+              event: "webrtc_answer",
+              payload: { fromUserId: userId, toUserId: payload.fromUserId, sdp: answer },
+            });
+          } catch (err) {
+            console.warn("Error handling WebRTC offer:", err);
+          }
+        })
+        .on("broadcast", { event: "webrtc_answer" }, async ({ payload }) => {
+          if (payload.toUserId !== userId) return;
+          const pc = peerConnectionsRef.current.get(payload.fromUserId);
+          if (pc && pc.signalingState === "have-local-offer") {
+            try {
+              await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+              await flushPendingIceCandidates(payload.fromUserId, pc);
+            } catch (err) {
+              console.warn("Error setting remote answer:", err);
+            }
+          }
+        })
+        .on("broadcast", { event: "webrtc_ice_candidate" }, async ({ payload }) => {
+          if (payload.toUserId !== userId || !payload.candidate) return;
+          const pc = peerConnectionsRef.current.get(payload.fromUserId);
+          if (pc && pc.remoteDescription) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+            } catch (err) {
+              console.warn("Error adding ICE candidate:", err);
+            }
+          } else {
+            const existing = pendingIceCandidatesRef.current.get(payload.fromUserId) ?? [];
+            existing.push(payload.candidate);
+            pendingIceCandidatesRef.current.set(payload.fromUserId, existing);
+          }
+        })
+        .on("broadcast", { event: "media_state_updated" }, ({ payload }) => {
           setRemotePeers((prev) =>
             prev.map((p) =>
-              p.userId === presenceSharer.userId ? { ...p, isScreenSharing: true } : p
+              p.userId === payload.userId
+                ? {
+                    ...p,
+                    hasVideo: payload.hasVideo ?? p.hasVideo,
+                    hasAudio: payload.hasAudio ?? p.hasAudio,
+                    isScreenSharing: payload.isScreenSharing ?? p.isScreenSharing,
+                  }
+                : p
             )
           );
-        }
-
-        const activeCount = Object.keys(state).length;
-        setAttendeeCount(Math.max(1, activeCount));
-        if (isHostRef.current && activeCount > peakParticipantsRef.current) {
-          peakParticipantsRef.current = activeCount;
-          supabase
-            .from("virtual_classes")
-            .update({ peak_participants: activeCount })
-            .eq("id", classId)
-            .then();
-        }
-      })
-      .on("presence", { event: "leave" }, ({ key }) => {
-        if (!key) return;
-        const pc = peerConnectionsRef.current.get(key);
-        if (pc) {
-          try {
-            pc.close();
-          } catch (err) {
-            console.debug("Peer close notice:", err);
-          }
-          peerConnectionsRef.current.delete(key);
-        }
-        remoteStreamsRef.current.delete(key);
-        pendingIceCandidatesRef.current.delete(key);
-        setRemotePeers((prev) => prev.filter((p) => p.userId !== key));
-        setActiveScreenSharer((prev) => (prev?.userId === key ? null : prev));
-      })
-      .on("broadcast", { event: "recording_status" }, ({ payload }) => {
-        setIsRecording(payload.isRecording);
-      })
-      .on("broadcast", { event: "resource_updated" }, ({ payload }) => {
-        setVirtualClass((prev) => prev ? { ...prev, presentation_slides_url: payload.resourceUrl } : null);
-        toast.info("Host shared class notes: " + payload.fileName);
-      })
-      .on("broadcast", { event: "new_message" }, ({ payload }) => {
-        setMessages((prev) => [...prev, payload]);
-      })
-      .on("broadcast", { event: "hand_raise_updated" }, async () => {
-        if (isHostRef.current) {
-          const updated = await fetchHandRaises(classId);
-          setHandRaises(updated);
-        }
-      })
-      .on("broadcast", { event: "hand_raise_status" }, ({ payload }) => {
-        if (user && payload.userId === user.id) {
-          if (payload.isApproved) {
-            setCanSpeak(true);
-            toast.success("The host invited you to speak! Your microphone is now enabled.", {
-              duration: 8000,
-            });
+        })
+        .on("broadcast", { event: "screen_share_status" }, ({ payload }) => {
+          const sharerName = payload.userName || "Participant";
+          if (payload.isSharing) {
+            activeScreenSharersMapRef.current.set(payload.userId, { userId: payload.userId, name: sharerName });
+            setActiveScreenSharer({ userId: payload.userId, name: sharerName });
           } else {
-            setCanSpeak(false);
-            setMicActive(false);
-            toast.info("Speaking permission ended by host.");
+            activeScreenSharersMapRef.current.delete(payload.userId);
+            setActiveScreenSharer((prev) => {
+              if (prev?.userId !== payload.userId) return prev;
+              const remaining = Array.from(activeScreenSharersMapRef.current.values());
+              return remaining[0] ?? null;
+            });
           }
-        }
-      })
-      .on("broadcast", { event: "class_status_changed" }, ({ payload }) => {
-        if (payload.status === "live") {
-          setVirtualClass((prev) => (prev ? { ...prev, status: "live" } : prev));
-          toast.success("The host has started the live broadcast!");
-        } else if (payload.status === "ended") {
-          toast.info("The host has concluded this live class.");
-          navigate(`/virtual-classes/summary/${roomSlug}`);
-        }
-      })
-      .subscribe(async (status) => {
-        if (status === "SUBSCRIBED" && user) {
-          await channel.track({
-            userId: user.id,
-            name: profileNameRef.current,
-            isHost: isHostRef.current,
-            micActive: mediaStateRef.current.micActive,
-            videoActive: mediaStateRef.current.videoActive,
-            isScreenSharing: mediaStateRef.current.isScreenSharing,
-            joinedAt: new Date().toISOString(),
+          setRemotePeers((prev) =>
+            prev.map((p) =>
+              p.userId === payload.userId ? { ...p, isScreenSharing: Boolean(payload.isSharing) } : p
+            )
+          );
+        })
+        .on("broadcast", { event: "host_media_control" }, ({ payload }) => {
+          if (payload.targetUserId !== userId) return;
+          if (payload.action === "mute_mic") {
+            setMutedParticipantIds((prev) => (prev.includes(userId) ? prev : [...prev, userId]));
+            if (localStreamRef.current) {
+              localStreamRef.current.getAudioTracks().forEach((t) => {
+                t.enabled = false;
+              });
+            }
+            setMicActive(false);
+            channel.send({
+              type: "broadcast",
+              event: "media_state_updated",
+              payload: { userId, hasAudio: false },
+            });
+            toast.warning("Your microphone was muted by the host.");
+          } else if (payload.action === "allow_mic") {
+            setMutedParticipantIds((prev) => prev.filter((id) => id !== userId));
+            toast.success("Host restored your microphone permission.");
+          } else if (payload.action === "revoke_screen") {
+            setBlockedScreenShareIds((prev) => (prev.includes(userId) ? prev : [...prev, userId]));
+            if (screenStreamRef.current) {
+              void stopScreenSharing();
+            }
+            toast.warning("Host disabled screen sharing for your account.");
+          } else if (payload.action === "allow_screen") {
+            setBlockedScreenShareIds((prev) => prev.filter((id) => id !== userId));
+            toast.success("Host allowed screen sharing for your account.");
+          }
+        })
+        .on("broadcast", { event: "room_permissions_updated" }, ({ payload }) => {
+          if (typeof payload.allowParticipantScreenShare === "boolean") {
+            setAllowParticipantScreenShare(payload.allowParticipantScreenShare);
+            if (!payload.allowParticipantScreenShare && !isHostRef.current && screenStreamRef.current) {
+              void stopScreenSharing();
+              toast.warning("Host restricted screen sharing to host only.");
+            }
+          }
+        })
+        .on("broadcast", { event: "session_extended" }, ({ payload }) => {
+          setVirtualClass((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  duration_minutes: payload.durationMinutes,
+                  scheduled_end: payload.scheduledEnd,
+                }
+              : prev
+          );
+          toast.info(`Host extended the session by ${payload.addedMinutes} minutes.`);
+        })
+        .on(
+          "postgres_changes",
+          {
+            event: "UPDATE",
+            schema: "public",
+            table: "virtual_classes",
+            filter: `id=eq.${classId}`,
+          },
+          (payload) => {
+            const updated = payload.new as Partial<VirtualClass>;
+            setVirtualClass((prev) => (prev ? { ...prev, ...updated } : prev));
+            if (typeof updated.allow_participant_screen_share === "boolean") {
+              setAllowParticipantScreenShare(updated.allow_participant_screen_share);
+            }
+            if (Array.isArray(updated.muted_participant_ids)) {
+              setMutedParticipantIds(updated.muted_participant_ids);
+            }
+            if (Array.isArray(updated.blocked_screen_share_ids)) {
+              setBlockedScreenShareIds(updated.blocked_screen_share_ids);
+            }
+          }
+        );
+
+      // Real Presence tracking
+      channel
+        .on("presence", { event: "sync" }, () => {
+          const state = channel.presenceState() as Record<string, any[]>;
+          const roster: Array<{
+            userId: string;
+            name: string;
+            isHost: boolean;
+            micActive: boolean;
+            videoActive: boolean;
+            isScreenSharing: boolean;
+          }> = [];
+          Object.entries(state).forEach(([key, entries]) => {
+            const latest = entries[entries.length - 1] || {};
+            roster.push({
+              userId: latest.userId || key,
+              name: latest.name || "Participant",
+              isHost: Boolean(latest.isHost || latest.userId === hostId),
+              micActive: Boolean(latest.micActive),
+              videoActive: Boolean(latest.videoActive),
+              isScreenSharing: Boolean(latest.isScreenSharing),
+            });
           });
-          // Announce peer join to trigger WebRTC negotiation
-          channel.send({
-            type: "broadcast",
-            event: "webrtc_peer_join",
-            payload: { userId: user.id, name: profileNameRef.current, isHost: isHostRef.current, canSpeak: canSpeakRef.current },
+          setPresenceParticipants(roster);
+
+          // Reconcile active screen sharers from presence for late joiners
+          const presenceSharers = roster.filter((r) => r.isScreenSharing);
+          presenceSharers.forEach((s) => {
+            activeScreenSharersMapRef.current.set(s.userId, { userId: s.userId, name: s.name });
           });
-        }
-      });
+          for (const existingUid of Array.from(activeScreenSharersMapRef.current.keys())) {
+            if (!roster.some((r) => r.userId === existingUid && r.isScreenSharing)) {
+              activeScreenSharersMapRef.current.delete(existingUid);
+            }
+          }
+          const remoteSharer = presenceSharers.find((r) => r.userId !== userId);
+          if (remoteSharer) {
+            setActiveScreenSharer((prev) => prev ?? { userId: remoteSharer.userId, name: remoteSharer.name });
+            setRemotePeers((prev) =>
+              prev.map((p) =>
+                p.userId === remoteSharer.userId ? { ...p, isScreenSharing: true } : p
+              )
+            );
+          }
+
+          const activeCount = Object.keys(state).length;
+          setAttendeeCount(Math.max(1, activeCount));
+          if (isHostRef.current && activeCount > peakParticipantsRef.current) {
+            peakParticipantsRef.current = activeCount;
+            supabase
+              .from("virtual_classes")
+              .update({ peak_participants: activeCount })
+              .eq("id", classId)
+              .then();
+          }
+        })
+        .on("presence", { event: "leave" }, ({ key }) => {
+          if (!key) return;
+          activeScreenSharersMapRef.current.delete(key);
+          recentPeerOfferAtRef.current.delete(key);
+          autoReconnectAttemptsRef.current.delete(key);
+          const pendingTimer = disconnectTimers.get(key);
+          if (pendingTimer) {
+            clearTimeout(pendingTimer);
+            disconnectTimers.delete(key);
+          }
+          const pc = peerConnectionsRef.current.get(key);
+          if (pc) {
+            try {
+              pc.close();
+            } catch (err) {
+              console.debug("Peer close notice:", err);
+            }
+            peerConnectionsRef.current.delete(key);
+          }
+          remoteStreamsRef.current.delete(key);
+          pendingIceCandidatesRef.current.delete(key);
+          setRemotePeers((prev) => prev.filter((p) => p.userId !== key));
+          setActiveScreenSharer((prev) => {
+            if (prev?.userId !== key) return prev;
+            const remaining = Array.from(activeScreenSharersMapRef.current.values());
+            return remaining[0] ?? null;
+          });
+        })
+        .on("broadcast", { event: "recording_status" }, ({ payload }) => {
+          setIsRecording(payload.isRecording);
+        })
+        .on("broadcast", { event: "resource_updated" }, ({ payload }) => {
+          setVirtualClass((prev) => prev ? { ...prev, presentation_slides_url: payload.resourceUrl } : null);
+          toast.info("Host shared class notes: " + payload.fileName);
+        })
+        .on("broadcast", { event: "new_message" }, ({ payload }) => {
+          setMessages((prev) => [...prev, payload]);
+        })
+        .on("broadcast", { event: "hand_raise_updated" }, async () => {
+          if (isHostRef.current) {
+            const updated = await fetchHandRaises(classId);
+            setHandRaises(updated);
+          }
+        })
+        .on("broadcast", { event: "hand_raise_status" }, ({ payload }) => {
+          if (payload.userId === userId) {
+            if (payload.isApproved) {
+              setCanSpeak(true);
+              toast.success("The host invited you to speak! Your microphone is now enabled.", {
+                duration: 8000,
+              });
+            } else {
+              setCanSpeak(false);
+              setMicActive(false);
+              toast.info("Speaking permission ended by host.");
+            }
+          }
+        })
+        .on("broadcast", { event: "class_status_changed" }, ({ payload }) => {
+          if (payload.status === "live") {
+            setVirtualClass((prev) => (prev ? { ...prev, status: "live" } : prev));
+            toast.success("The host has started the live broadcast!");
+          } else if (payload.status === "ended") {
+            toast.info("The host has concluded this live class.");
+            navigateRef.current(`/virtual-classes/summary/${roomSlug}`);
+          }
+        })
+        .subscribe(async (status) => {
+          if (status === "SUBSCRIBED" && !isDisposed) {
+            await channel.track({
+              userId,
+              name: profileNameRef.current,
+              isHost: isHostRef.current,
+              micActive: mediaStateRef.current.micActive,
+              videoActive: mediaStateRef.current.videoActive,
+              isScreenSharing: mediaStateRef.current.isScreenSharing,
+              joinedAt: new Date().toISOString(),
+            });
+            // Announce peer join to trigger WebRTC negotiation
+            channel.send({
+              type: "broadcast",
+              event: "webrtc_peer_join",
+              payload: {
+                userId,
+                name: profileNameRef.current,
+                isHost: isHostRef.current,
+                canSpeak: canSpeakRef.current,
+                joinNonce: Date.now(),
+              },
+            });
+          }
+        });
+    };
+
+    void startChannel();
 
     const peerConns = peerConnectionsRef.current;
     const remoteStreams = remoteStreamsRef.current;
     const pendingIce = pendingIceCandidatesRef.current;
 
     return () => {
+      isDisposed = true;
+      disconnectTimers.forEach((t) => clearTimeout(t));
+      disconnectTimers.clear();
       channelRef.current = null;
-      supabase.removeChannel(channel);
+      if (activeChannel) {
+        supabase.removeChannel(activeChannel);
+      }
       // Close all peer connections and clear state
       peerConns.forEach((pc) => {
         try {
@@ -1229,9 +1414,12 @@ export default function VirtualClassroomRoom() {
       peerConns.clear();
       remoteStreams.clear();
       pendingIce.clear();
+      activeScreenSharersMapRef.current.clear();
+      recentPeerOfferAtRef.current.clear();
+      autoReconnectAttemptsRef.current.clear();
       setRemotePeers([]);
     };
-  }, [virtualClass?.id, user?.id, navigate]);
+  }, [virtualClass?.id, user?.id, canConnectRealtime]);
 
   // Scroll chat to bottom
   useEffect(() => {
@@ -1270,22 +1458,6 @@ export default function VirtualClassroomRoom() {
       attachVideoStream(null);
     }
   }, [videoActive, isScreenSharing]);
-
-  // Keep Realtime Presence updated when mic/camera/screen state changes so late joiners see active sharers
-  useEffect(() => {
-    if (!channelRef.current || !user?.id) return;
-    channelRef.current
-      .track({
-        userId: user.id,
-        name: profileNameRef.current,
-        isHost: isHostRef.current,
-        micActive,
-        videoActive,
-        isScreenSharing,
-        joinedAt: new Date().toISOString(),
-      })
-      .catch(() => {});
-  }, [micActive, videoActive, isScreenSharing, user?.id]);
 
   const toggleVideo = async () => {
     if (!canUseCamera) return;
@@ -1407,17 +1579,30 @@ export default function VirtualClassroomRoom() {
 
   const stopScreenSharing = async () => {
     if (!screenStreamRef.current) return;
+    console.info("[ScreenShare] Stopping Live Virtual Class screen share");
     screenStreamRef.current.getTracks().forEach((t) => {
       t.onended = null;
       t.stop();
     });
     screenStreamRef.current = null;
+    mediaStateRef.current = { ...mediaStateRef.current, isScreenSharing: false };
     setIsScreenSharing(false);
-    setActiveScreenSharer((prev) => (prev?.userId === user?.id ? null : prev));
+    if (user?.id) {
+      activeScreenSharersMapRef.current.delete(user.id);
+    }
+    setActiveScreenSharer((prev) => {
+      if (prev?.userId !== user?.id) return prev;
+      const remaining = Array.from(activeScreenSharersMapRef.current.values());
+      return remaining[0] ?? null;
+    });
 
     await syncLocalTracksToPeers(false);
 
-    if (videoActive && localStreamRef.current) {
+    const hasLiveCam = Boolean(
+      mediaStateRef.current.videoActive &&
+        localStreamRef.current?.getVideoTracks().some((t) => t.readyState === "live" && t.enabled)
+    );
+    if (hasLiveCam && localStreamRef.current) {
       attachVideoStream(localStreamRef.current);
     } else {
       attachVideoStream(null);
@@ -1441,12 +1626,22 @@ export default function VirtualClassroomRoom() {
       await stopScreenSharing();
     } else {
       try {
+        console.info("[ScreenShare] Requesting display media in Live Virtual Class");
         const screenStream = await captureScreenShareStream();
         screenStreamRef.current = screenStream;
         const screenVideoTrack = screenStream.getVideoTracks()[0];
+        const sharerName = profile?.name || (isHost ? "Host" : "Participant");
 
+        if (activeScreenSharer && activeScreenSharer.userId !== user?.id) {
+          toast.info(`Presenting your screen on stage (replacing ${activeScreenSharer.name}).`);
+        }
+
+        mediaStateRef.current = { ...mediaStateRef.current, isScreenSharing: true };
         setIsScreenSharing(true);
-        setActiveScreenSharer({ userId: user.id, name: profile?.name || (isHost ? "Host" : "Participant") });
+        if (user?.id) {
+          activeScreenSharersMapRef.current.set(user.id, { userId: user.id, name: sharerName });
+          setActiveScreenSharer({ userId: user.id, name: sharerName });
+        }
         attachVideoStream(screenStream);
 
         await syncLocalTracksToPeers(true);
@@ -1461,7 +1656,7 @@ export default function VirtualClassroomRoom() {
         channelRef.current?.send({
           type: "broadcast",
           event: "screen_share_status",
-          payload: { isSharing: true, userId: user.id, userName: profile?.name || (isHost ? "Host" : "Participant") },
+          payload: { isSharing: true, userId: user.id, userName: sharerName },
         });
 
         toast.success("Screen sharing started! All participants see your screen live.");
@@ -1761,33 +1956,106 @@ export default function VirtualClassroomRoom() {
     return `${m}:${s}`;
   };
 
+  // Derive active stage video stream and title before conditional early returns so recording sync hooks stay ordered
+  const localPresenting = videoActive || isScreenSharing;
+  const remoteScreenSharePeer = remotePeers.find(
+    (p) =>
+      p.userId !== user?.id &&
+      (p.userId === activeScreenSharer?.userId || p.isScreenSharing) &&
+      streamHasLiveVideo(p.stream)
+  );
+  const stageRemotePeer = remoteScreenSharePeer
+    ? remoteScreenSharePeer
+    : !localPresenting
+    ? remotePeers.find(
+        (p) => p.isHost && streamHasLiveVideo(p.stream) && p.hasVideo !== false
+      ) || remotePeers.find((p) => streamHasLiveVideo(p.stream) && p.hasVideo !== false)
+    : undefined;
+  const showLocalInCorner = Boolean(localPresenting && remoteScreenSharePeer);
+  const stripPeers = stageRemotePeer
+    ? remotePeers.filter((p) => p.userId !== stageRemotePeer.userId)
+    : remotePeers;
+
+  const activeStageStream: MediaStream | null = remoteScreenSharePeer
+    ? remoteScreenSharePeer.stream
+    : localPresenting
+    ? isScreenSharing
+      ? screenStreamRef.current
+      : localStreamRef.current
+    : stageRemotePeer
+    ? stageRemotePeer.stream
+    : null;
+
+  const activeStageTitle = remoteScreenSharePeer
+    ? `${remoteScreenSharePeer.name}'s Shared Screen`
+    : localPresenting
+    ? isScreenSharing
+      ? "Your Shared Screen"
+      : `${profile?.name || "Your"} Camera`
+    : stageRemotePeer
+    ? `${stageRemotePeer.name}${stageRemotePeer.isHost ? " (Host)" : ""}`
+    : virtualClass?.title || "STEM Genius Live Classroom";
+
+  // Keep dynamic recorder synchronized whenever shared screen, host camera, or participant audio changes
+  useEffect(() => {
+    if (!isRecording || !dynamicRecorderRef.current) return;
+    dynamicRecorderRef.current.updateVideoStream(activeStageStream, activeStageTitle);
+  }, [isRecording, activeStageStream, activeStageTitle]);
+
+  useEffect(() => {
+    if (!isRecording || !dynamicRecorderRef.current) return;
+    dynamicRecorderRef.current.syncAudioStreams([
+      localStreamRef.current,
+      screenStreamRef.current,
+      ...remotePeers.map((p) => p.stream),
+    ]);
+  }, [isRecording, micActive, isScreenSharing, remotePeers]);
+
+  // Live Recording — dynamic composite capture of stage screen/camera AND all participant audio
   const startLiveRecording = () => {
     if (!isHost) return;
     try {
       recordedChunksRef.current = [];
+      if (dynamicRecorderRef.current) {
+        dynamicRecorderRef.current.stop();
+        dynamicRecorderRef.current = null;
+      }
 
-      // Collect all active audio tracks: host local microphone + all remote participants
-      const allAudioTracks: MediaStreamTrack[] = [
-        ...(localStreamRef.current?.getAudioTracks() || []),
-      ];
-      remoteStreamsRef.current.forEach((stream) => {
-        allAudioTracks.push(...stream.getAudioTracks());
+      const controller = createDynamicMeetingRecorder({
+        initialLabel: activeStageTitle,
       });
+      dynamicRecorderRef.current = controller;
+      controller.updateVideoStream(activeStageStream, activeStageTitle);
+      const connectedAudioCount = controller.syncAudioStreams([
+        localStreamRef.current,
+        screenStreamRef.current,
+        ...remotePeers.map((p) => p.stream),
+      ]);
 
-      // Active video track: screen share if active, or local camera
-      const activeVideoTrack = isScreenSharing
-        ? screenStreamRef.current?.getVideoTracks()[0]
-        : localStreamRef.current?.getVideoTracks()[0] || null;
-
-      const { stream: compositeStream } = createMeetingRecordingStream(
-        activeVideoTrack || null,
-        allAudioTracks
-      );
+      const compositeStream =
+        controller.stream.getTracks().length > 0
+          ? controller.stream
+          : createMeetingRecordingStream(
+              activeStageStream?.getVideoTracks()[0] || null,
+              [
+                ...(localStreamRef.current?.getAudioTracks() || []),
+                ...(screenStreamRef.current?.getAudioTracks() || []),
+                ...remotePeers.flatMap((p) => p.stream.getAudioTracks()),
+              ]
+            ).stream;
 
       if (compositeStream.getTracks().length === 0) {
+        controller.stop();
+        dynamicRecorderRef.current = null;
         toast.error("Please turn on your camera, microphone, or screen share before recording.");
         return;
       }
+
+      console.info("[Recording] Started dynamic composite recorder", {
+        videoTracks: compositeStream.getVideoTracks().length,
+        audioTracksMixed: connectedAudioCount,
+        stage: activeStageTitle,
+      });
 
       let mimeType = "video/webm;codecs=vp8,opus";
       if (!MediaRecorder.isTypeSupported(mimeType)) mimeType = "video/webm";
@@ -1814,7 +2082,7 @@ export default function VirtualClassroomRoom() {
         payload: { isRecording: true },
       });
 
-      toast.success("Live Recording started! Capturing host, attendees, and presentation.");
+      toast.success("Live Recording started! Capturing shared screens, host video, and all participant audio.");
     } catch (err: any) {
       console.error("Recording start error:", err);
       toast.error("Failed to start recording: " + (err.message || "MediaRecorder error"));
@@ -1825,6 +2093,10 @@ export default function VirtualClassroomRoom() {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.stop();
       mediaRecorderRef.current = null;
+    }
+    if (dynamicRecorderRef.current) {
+      dynamicRecorderRef.current.stop();
+      dynamicRecorderRef.current = null;
     }
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
@@ -2102,44 +2374,75 @@ export default function VirtualClassroomRoom() {
     );
   }
 
-  const localPresenting = videoActive || isScreenSharing;
-  const remoteScreenSharePeer = remotePeers.find(
-    (p) =>
-      p.userId !== user?.id &&
-      (p.userId === activeScreenSharer?.userId || p.isScreenSharing) &&
-      streamHasLiveVideo(p.stream)
-  );
-  const stageRemotePeer = remoteScreenSharePeer
-    ? remoteScreenSharePeer
-    : !localPresenting
-    ? remotePeers.find(
-        (p) => p.isHost && streamHasLiveVideo(p.stream) && p.hasVideo !== false
-      ) || remotePeers.find((p) => streamHasLiveVideo(p.stream) && p.hasVideo !== false)
-    : undefined;
-  const showLocalInCorner = Boolean(localPresenting && remoteScreenSharePeer);
-  const stripPeers = stageRemotePeer
-    ? remotePeers.filter((p) => p.userId !== stageRemotePeer.userId)
-    : remotePeers;
-
-  const activeStageStream: MediaStream | null = remoteScreenSharePeer
-    ? remoteScreenSharePeer.stream
-    : localPresenting
-    ? isScreenSharing
-      ? screenStreamRef.current
-      : localStreamRef.current
-    : stageRemotePeer
-    ? stageRemotePeer.stream
-    : null;
-
-  const activeStageTitle = remoteScreenSharePeer
-    ? `${remoteScreenSharePeer.name}'s Shared Screen`
-    : localPresenting
-    ? isScreenSharing
-      ? "Your Shared Screen"
-      : `${profile?.name || "Your"} Camera`
-    : stageRemotePeer
-    ? `${stageRemotePeer.name}${stageRemotePeer.isHost ? " (Host)" : ""}`
-    : virtualClass.title;
+  if (!isHost && joinAccess?.reason === "too_early") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background p-4">
+        <Card className="w-full max-w-md p-6 glass-card border-border/80 shadow-2xl text-center space-y-5">
+          <div className="w-14 h-14 rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center mx-auto text-amber-400">
+            <Bell className="w-7 h-7 animate-bounce" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-lg font-bold text-foreground">
+              Waiting Room — Opens 5 Mins Before Start
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              &ldquo;{virtualClass.title}&rdquo; starts at{" "}
+              <strong className="text-foreground">
+                {new Date(virtualClass.scheduled_start).toLocaleString()}
+              </strong>
+              . Participant access unlocks 5 minutes beforehand.
+            </p>
+          </div>
+          <div className="p-4 rounded-xl bg-secondary/60 border border-border/60 space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold block">
+              Room Opens In
+            </span>
+            <span className="text-2xl font-mono font-extrabold text-primary">
+              {formatCountdownDuration(Math.ceil(joinAccess.msUntilWindowOpens / 1000))}
+            </span>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={reminderEnabled}
+              onClick={async () => {
+                if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+                  await Notification.requestPermission().catch(() => {});
+                }
+                if (user?.id) {
+                  await sendSessionReminderNotification({
+                    userId: user.id,
+                    sessionKey: `vc_gate_${virtualClass.id}`,
+                    title: `Reminder Active: ${virtualClass.title}`,
+                    message: `Entry opens at ${new Date(joinAccess.unlocksAtMs).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })} (5 mins before start).`,
+                    actionUrl: `/virtual-classes/room/${virtualClass.room_id}`,
+                  });
+                }
+                setReminderEnabled(true);
+                toast.success("Reminder alert active! Keep this tab open to enter automatically at -5 mins.");
+              }}
+              className="flex-1 text-xs gap-1.5 border-amber-500/40 text-amber-400"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              {reminderEnabled ? "Reminder Active" : "Set Reminder Alert"}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => navigate("/virtual-classes")}
+              className="flex-1 text-xs"
+            >
+              Back to Hub
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   const isLowTime = countdown?.phase === "active" && countdown.seconds <= 300;
   const sharedSlideIsImage = isImageResourceUrl(virtualClass.presentation_slides_url);

@@ -11,7 +11,7 @@ import {
   Mic, MicOff, Video, VideoOff, ScreenShare, MonitorUp, PhoneOff, MessageSquare, 
   PenTool, Eraser, Trash2, Send, Clock, Star, ShieldCheck, Users, 
   Maximize2, Sparkles, BookOpen, CheckCircle2, Loader2, ArrowLeft,
-  Image as ImageIcon, PlusCircle
+  Image as ImageIcon, PlusCircle, Bell
 } from "lucide-react";
 import { toast } from "sonner";
 import { submitTutorReview } from "@/lib/tutorService";
@@ -26,8 +26,12 @@ import {
   syncServerTimeOffset,
   getSyncedNowMs,
   computeSessionCountdown,
+  evaluateJoinAccess,
   formatCountdownDuration,
+  sendSessionReminderNotification,
+  TUTOR_ROOM_JOIN_WINDOW_MINUTES,
   type SessionCountdownState,
+  type JoinAccessEvaluation,
 } from "@/lib/classroomTiming";
 import {
   SharedContentLightbox,
@@ -57,6 +61,7 @@ export default function TutoringRoom() {
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const isScreenSharingRef = useRef(false);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
@@ -98,8 +103,11 @@ export default function TutoringRoom() {
   const [isTutor, setIsTutor] = useState(false);
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [countdown, setCountdown] = useState<SessionCountdownState | null>(null);
+  const [joinAccess, setJoinAccess] = useState<JoinAccessEvaluation | null>(null);
+  const [reminderEnabled, setReminderEnabled] = useState(false);
   const [isExtendingSession, setIsExtendingSession] = useState(false);
   const autoCompletedRef = useRef(false);
+  const mediaStartedRef = useRef(false);
 
   // Post-session review modal
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
@@ -178,7 +186,7 @@ export default function TutoringRoom() {
     const pc = peerConnectionRef.current;
     if (!pc || pc.connectionState === "closed") return;
 
-    const sharingNow = overrideScreenSharing ?? isScreenSharing;
+    const sharingNow = overrideScreenSharing ?? isScreenSharingRef.current;
     const activeVideoTrack = sharingNow
       ? screenStreamRef.current?.getVideoTracks()[0] || null
       : localStreamRef.current?.getVideoTracks()[0] || null;
@@ -247,8 +255,25 @@ export default function TutoringRoom() {
         });
         setCountdown(initialCountdown);
 
-        // Do not start media or reopen if session is already completed, cancelled, or expired
-        if (initialCountdown.phase === "ended" || initialCountdown.phase === "cancelled") {
+        const initialAccess = evaluateJoinAccess({
+          scheduledStart: bookingData.scheduled_start,
+          scheduledEnd: bookingData.scheduled_end,
+          durationMinutes: bookingData.duration_minutes,
+          status: bookingData.status,
+          endedAt: bookingData.ended_at,
+          isInstant: bookingData.is_instant,
+          isHostBypass: false,
+          joinWindowMinutes: TUTOR_ROOM_JOIN_WINDOW_MINUTES,
+          serverOffsetMs: offset,
+        });
+        setJoinAccess(initialAccess);
+
+        // Do not start media or reopen if session is completed, cancelled, expired, or > 8 mins before start
+        if (
+          initialCountdown.phase === "ended" ||
+          initialCountdown.phase === "cancelled" ||
+          initialAccess.reason === "too_early"
+        ) {
           setLoading(false);
           return;
         }
@@ -275,6 +300,7 @@ export default function TutoringRoom() {
       }
 
       // Start local webcam stream
+      mediaStartedRef.current = true;
       await startCameraStream();
 
       // Fetch TURN + STUN config from backend before creating any peer connections
@@ -505,6 +531,31 @@ export default function TutoringRoom() {
       });
       setCountdown(next);
 
+      const nextAccess = evaluateJoinAccess({
+        scheduledStart: booking.scheduled_start,
+        scheduledEnd: booking.scheduled_end,
+        durationMinutes: booking.duration_minutes,
+        status: booking.status,
+        endedAt: booking.ended_at,
+        isInstant: booking.is_instant,
+        isHostBypass: false,
+        joinWindowMinutes: TUTOR_ROOM_JOIN_WINDOW_MINUTES,
+        serverOffsetMs,
+      });
+      setJoinAccess(nextAccess);
+
+      if (nextAccess.canJoin && !mediaStartedRef.current && user?.id) {
+        toast.success("Classroom entry window is now open — connecting!");
+        void sendSessionReminderNotification({
+          userId: user.id,
+          sessionKey: `tutor_room_unlock_${booking.id}`,
+          title: `Classroom Open: ${booking.subject}`,
+          message: "Your tutoring classroom is now open (8 minutes before start).",
+          actionUrl: `/tutoring/room/${booking.room_id}`,
+        });
+        void initializeRoom(user.id);
+      }
+
       if (
         next.phase === "ended" &&
         booking.status !== "completed" &&
@@ -705,11 +756,13 @@ export default function TutoringRoom() {
 
   const stopTutoringScreenShare = async () => {
     if (!screenStreamRef.current) return;
+    console.info("[ScreenShare] Stopping TutoringRoom screen share");
     screenStreamRef.current.getTracks().forEach((t) => {
       t.onended = null;
       t.stop();
     });
     screenStreamRef.current = null;
+    isScreenSharingRef.current = false;
     setIsScreenSharing(false);
     await syncTutoringTracks(false);
 
@@ -732,9 +785,11 @@ export default function TutoringRoom() {
       await stopTutoringScreenShare();
     } else {
       try {
+        console.info("[ScreenShare] Requesting display media in TutoringRoom");
         const screenStream = await captureScreenShareStream();
         screenStreamRef.current = screenStream;
         const screenTrack = screenStream.getVideoTracks()[0];
+        isScreenSharingRef.current = true;
         setIsScreenSharing(true);
 
         if (localVideoRef.current) {
@@ -1026,6 +1081,76 @@ export default function TutoringRoom() {
   }
 
   const isSessionEnded = countdown?.phase === "ended" || countdown?.phase === "cancelled";
+
+  if (booking && joinAccess?.reason === "too_early") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background p-4">
+        <Card className="glass-card border-border/80 max-w-md w-full p-6 text-center space-y-5 shadow-2xl">
+          <div className="w-14 h-14 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto">
+            <Bell className="w-7 h-7 animate-bounce" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-lg font-bold text-foreground">
+              Waiting Room — Opens 8 Mins Before Start
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Your {booking.subject} session is scheduled for{" "}
+              <strong className="text-foreground">
+                {new Date(booking.scheduled_start).toLocaleString()}
+              </strong>
+              . Both student and tutor can enter 8 minutes before class starts.
+            </p>
+          </div>
+          <div className="p-4 rounded-xl bg-secondary/60 border border-border/60 space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold block">
+              Classroom Opens In
+            </span>
+            <span className="text-2xl font-mono font-extrabold text-primary">
+              {formatCountdownDuration(Math.ceil(joinAccess.msUntilWindowOpens / 1000))}
+            </span>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={reminderEnabled}
+              onClick={async () => {
+                if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+                  await Notification.requestPermission().catch(() => {});
+                }
+                if (user?.id) {
+                  await sendSessionReminderNotification({
+                    userId: user.id,
+                    sessionKey: `tutor_gate_${booking.id}`,
+                    title: `Reminder Active: ${booking.subject}`,
+                    message: `Entry opens at ${new Date(joinAccess.unlocksAtMs).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })} (8 mins before start).`,
+                    actionUrl: `/tutoring/room/${booking.room_id}`,
+                  });
+                }
+                setReminderEnabled(true);
+                toast.success("Reminder alert active! Keep this page open to join automatically at -8 mins.");
+              }}
+              className="flex-1 text-xs gap-1.5 border-amber-500/40 text-amber-400"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              {reminderEnabled ? "Reminder Active" : "Set Reminder Alert"}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => navigate(isTutor ? "/tutor-dashboard" : "/my-bookings")}
+              className="flex-1 text-xs"
+            >
+              Back
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background flex flex-col overflow-hidden">

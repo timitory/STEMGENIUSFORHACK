@@ -1,7 +1,7 @@
 const SUBJECTED = [
 
 {
-value: "Human Anatomy",
+value: "Human Anatomy 1",
 topics: [
 "Anatomical Terminology and Planes",
 "Osteology",
@@ -227,7 +227,7 @@ topics: [
 ]
 },
 {
-value: "Biochemistry",
+value: "Medical Biochemistry",
 topics: [
 "Amino Acids and Peptides",
 "Protein Structure",
@@ -4162,7 +4162,7 @@ topics: [
     ]
   },
   {
-  value: "Human Anatomy",
+  value: "Human Anatomy 2",
   topics: [
     "Introduction to Human Anatomy",
     "Anatomical Terminology",
@@ -5299,7 +5299,7 @@ topics: [
     ]
   },
   {
-    value: "Biochemistry",
+    value: "Medical Biochemistry 2",
     topics: [
       "Metabolism",
       "Enzymology",

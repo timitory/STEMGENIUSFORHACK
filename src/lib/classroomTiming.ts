@@ -277,6 +277,51 @@ export function evaluateJoinAccess(params: {
 }
 
 /**
+ * Sends a deduplicated in-app reminder notification and optional browser Notification
+ * when a scheduled virtual class or tutoring session is approaching its join window.
+ */
+export async function sendSessionReminderNotification(params: {
+  userId: string;
+  sessionKey: string;
+  title: string;
+  message: string;
+  actionUrl: string;
+}): Promise<void> {
+  const storageKey = `stem_reminder_sent_${params.sessionKey}`;
+  try {
+    if (typeof window !== "undefined" && sessionStorage.getItem(storageKey) === "1") {
+      return;
+    }
+    if (typeof window !== "undefined") {
+      sessionStorage.setItem(storageKey, "1");
+    }
+  } catch {
+    // Ignore storage issues
+  }
+
+  try {
+    await supabase.from("notifications").insert({
+      user_id: params.userId,
+      type: "session_reminder",
+      title: params.title,
+      message: params.message,
+      action_url: params.actionUrl,
+      read: false,
+    });
+  } catch {
+    // Non-fatal if notifications insert is unavailable
+  }
+
+  if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+    try {
+      new Notification(params.title, { body: params.message });
+    } catch {
+      // Ignore browser notification restrictions
+    }
+  }
+}
+
+/**
  * Formats seconds as HH:MM:SS when >= 1 hour, otherwise MM:SS.
  */
 export function formatCountdownDuration(totalSeconds: number): string {

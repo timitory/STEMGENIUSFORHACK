@@ -11,10 +11,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { 
   ArrowLeft, Star, ShieldCheck, CheckCircle2, Clock, Calendar, 
-  DollarSign, Award, BookOpen, Video, MessageSquare, Sparkles, Loader2, User
+  DollarSign, Award, BookOpen, Video, MessageSquare, Sparkles, Loader2, User, Zap
 } from "lucide-react";
 import { toast } from "sonner";
 import { fetchTutorById, createLessonBooking, verifyBookingPayment, fetchTutorReviews, initiateTutorStripeCheckout, verifyTutorBookingAfterCheckout } from "@/lib/tutorService";
+import { DURATION_PRESET_MINUTES } from "@/lib/classroomTiming";
 import { TutorProfile, TutorReview } from "@/types/tutorMarketplace";
 
 export default function TutorProfileView() {
@@ -32,6 +33,7 @@ export default function TutorProfileView() {
   const [selectedFormat, setSelectedFormat] = useState<"one_to_one" | "group">("one_to_one");
   const [selectedSubject, setSelectedSubject] = useState("");
   const [selectedTopic, setSelectedTopic] = useState("");
+  const [bookingStartMode, setBookingStartMode] = useState<"scheduled" | "instant">("scheduled");
   const [selectedDate, setSelectedDate] = useState("");
   const [selectedTime, setSelectedTime] = useState("16:00");
   const [duration, setDuration] = useState<number>(60);
@@ -120,10 +122,18 @@ export default function TutorProfileView() {
       return;
     }
 
-    const scheduledDateTime = new Date(`${selectedDate}T${selectedTime}:00`);
-    if (scheduledDateTime.getTime() < Date.now()) {
-      toast.error("Please select a future date and time");
-      return;
+    const isInstant = bookingStartMode === "instant";
+    let scheduledDateTime = new Date();
+    if (!isInstant) {
+      if (!selectedDate || !selectedTime) {
+        toast.error("Please select a date and start time");
+        return;
+      }
+      scheduledDateTime = new Date(`${selectedDate}T${selectedTime}:00`);
+      if (Number.isNaN(scheduledDateTime.getTime()) || scheduledDateTime.getTime() < Date.now() - 60_000) {
+        toast.error("Please select a valid current or future date and start time");
+        return;
+      }
     }
 
     setIsProcessingBooking(true);
@@ -137,6 +147,7 @@ export default function TutorProfileView() {
         topic: selectedTopic || undefined,
         sessionFormat: selectedFormat,
         isFree,
+        isInstant,
         scheduledStart: scheduledDateTime.toISOString(),
         durationMinutes: duration,
         hourlyRate: tutor.hourly_rate,
@@ -146,9 +157,9 @@ export default function TutorProfileView() {
       if (!booking) throw new Error("Failed to create booking");
 
       if (isFree) {
-        toast.success("Lesson booked successfully!");
+        toast.success(isInstant ? "Instant classroom session started!" : "Lesson booked! Reminder set for 8 minutes before start.");
         setBookingOpen(false);
-        navigate(`/tutoring/booking/${booking.id}`);
+        navigate(isInstant ? `/tutoring/room/${booking.room_id}` : `/tutoring/booking/${booking.id}`);
       } else {
         // Initiate real Stripe Checkout for paid sessions
         toast.loading("Redirecting to secure payment...");
@@ -452,51 +463,81 @@ export default function TutorProfileView() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-muted-foreground font-semibold block mb-1">
-                  Session Date *
-                </label>
-                <Input
-                  type="date"
-                  value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
-                  className="bg-secondary/40 text-xs"
-                />
+            <div>
+              <label className="text-xs text-muted-foreground font-semibold block mb-1.5">
+                Start Option
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={bookingStartMode === "scheduled" ? "default" : "outline"}
+                  onClick={() => setBookingStartMode("scheduled")}
+                  className="text-xs h-9 gap-1.5"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  Schedule Date &amp; Time
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={bookingStartMode === "instant" ? "default" : "outline"}
+                  onClick={() => setBookingStartMode("instant")}
+                  className="text-xs h-9 gap-1.5"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  Instant Meeting Now
+                </Button>
               </div>
-
-              <div>
-                <label className="text-xs text-muted-foreground font-semibold block mb-1">
-                  Time Slot *
-                </label>
-                <Select value={selectedTime} onValueChange={setSelectedTime}>
-                  <SelectTrigger className="bg-secondary/40 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="10:00">10:00 AM</SelectItem>
-                    <SelectItem value="12:00">12:00 PM</SelectItem>
-                    <SelectItem value="14:00">02:00 PM</SelectItem>
-                    <SelectItem value="16:00">04:00 PM</SelectItem>
-                    <SelectItem value="18:00">06:00 PM</SelectItem>
-                    <SelectItem value="20:00">08:00 PM</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+              <p className="text-[10px] text-muted-foreground mt-1">
+                {bookingStartMode === "instant"
+                  ? "Starts immediately upon confirmation so you and the tutor can enter right away."
+                  : "Pick any day & time. Student and tutor can enter the room 8 minutes before start."}
+              </p>
             </div>
+
+            {bookingStartMode === "scheduled" && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-muted-foreground font-semibold block mb-1">
+                    Session Date *
+                  </label>
+                  <Input
+                    type="date"
+                    value={selectedDate}
+                    onChange={(e) => setSelectedDate(e.target.value)}
+                    className="bg-secondary/40 text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs text-muted-foreground font-semibold block mb-1">
+                    Start Time *
+                  </label>
+                  <Input
+                    type="time"
+                    value={selectedTime}
+                    onChange={(e) => setSelectedTime(e.target.value)}
+                    className="bg-secondary/40 text-xs"
+                  />
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="text-xs text-muted-foreground font-semibold block mb-1">
                 Duration
               </label>
-              <Select value={String(duration)} onValueChange={(v) => setDuration(parseInt(v))}>
+              <Select value={String(duration)} onValueChange={(v) => setDuration(parseInt(v, 10))}>
                 <SelectTrigger className="bg-secondary/40 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="30">30 Minutes</SelectItem>
-                  <SelectItem value="60">60 Minutes (Standard)</SelectItem>
-                  <SelectItem value="90">90 Minutes</SelectItem>
+                  {DURATION_PRESET_MINUTES.map((mins) => (
+                    <SelectItem key={mins} value={String(mins)}>
+                      {mins} Minutes{mins === 60 ? " (Standard)" : ""}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>

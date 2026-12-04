@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { 
   GraduationCap, Calendar, DollarSign, Clock, Star, Video, 
   ShieldCheck, ArrowRight, CheckCircle2, AlertCircle, Building2, 
-  Send, Users, BookOpen, Loader2
+  Send, Users, BookOpen, Loader2, Bell
 } from "lucide-react";
 import { toast } from "sonner";
 import { 
@@ -21,6 +21,13 @@ import {
   updateTutorBankDetails, 
   fetchTutorReviews 
 } from "@/lib/tutorService";
+import {
+  syncServerTimeOffset,
+  evaluateJoinAccess,
+  formatCountdownDuration,
+  sendSessionReminderNotification,
+  TUTOR_ROOM_JOIN_WINDOW_MINUTES,
+} from "@/lib/classroomTiming";
 import { TutorProfile, TutorBooking, TutorWallet, TutorReview } from "@/types/tutorMarketplace";
 
 export default function TutorDashboard() {
@@ -39,6 +46,14 @@ export default function TutorDashboard() {
   const [accountNumber, setAccountNumber] = useState("");
   const [accountName, setAccountName] = useState("");
   const [isUpdatingBank, setIsUpdatingBank] = useState(false);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [, setClockTick] = useState(0);
+
+  useEffect(() => {
+    syncServerTimeOffset().then(setServerOffsetMs).catch(() => {});
+    const timer = setInterval(() => setClockTick((t) => t + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -227,21 +242,38 @@ export default function TutorDashboard() {
                 </Card>
               ) : (
                 <div className="space-y-3">
-                  {bookings.map((b) => (
+                  {bookings.map((b) => {
+                    const access = evaluateJoinAccess({
+                      scheduledStart: b.scheduled_start,
+                      scheduledEnd: b.scheduled_end,
+                      durationMinutes: b.duration_minutes,
+                      status: b.status,
+                      endedAt: b.ended_at,
+                      isInstant: b.is_instant,
+                      isHostBypass: false,
+                      joinWindowMinutes: TUTOR_ROOM_JOIN_WINDOW_MINUTES,
+                      serverOffsetMs,
+                    });
+                    return (
                     <Card
                       key={b.id}
                       className="p-5 glass-card border-border/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
                     >
                       <div className="space-y-1.5">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-sm text-foreground">{b.subject}</span>
                           <Badge variant="outline" className="text-[10px] text-primary border-primary/30">
                             {b.session_format === "group" ? "Group" : "1-on-1"}
                           </Badge>
+                          {b.is_instant && (
+                            <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30 text-[10px]">
+                              Instant
+                            </Badge>
+                          )}
                           <Badge
                             variant="secondary"
                             className={`text-[10px] ${
-                              b.status === "scheduled"
+                              b.status === "scheduled" || b.status === "in_progress"
                                 ? "bg-primary/20 text-primary"
                                 : "text-muted-foreground"
                             }`}
@@ -253,8 +285,15 @@ export default function TutorDashboard() {
                           Student: <span className="font-semibold text-foreground">{b.student?.name || "Student"}</span> • Ref: {b.booking_reference}
                         </p>
                         <p className="text-xs text-muted-foreground">
-                          Time: {new Date(b.scheduled_start).toLocaleString()} ({b.duration_minutes} mins)
+                          Time: {b.is_instant ? "Instant Session" : new Date(b.scheduled_start).toLocaleString()} ({b.duration_minutes} mins)
                         </p>
+                        {access.reason === "too_early" && (
+                          <p className="text-[11px] text-amber-400 font-medium flex items-center gap-1">
+                            <Bell className="w-3 h-3" />
+                            Entry opens 8 mins before start (in{" "}
+                            {formatCountdownDuration(Math.ceil(access.msUntilWindowOpens / 1000))})
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-4 w-full sm:w-auto justify-between sm:justify-end">
@@ -267,15 +306,50 @@ export default function TutorDashboard() {
 
                         <Button
                           size="sm"
-                          onClick={() => navigate(`/tutoring/room/${b.room_id}`)}
-                          className="bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs h-9 gap-1.5"
+                          variant={access.canJoin ? "default" : "outline"}
+                          onClick={() => {
+                            if (!access.canJoin) {
+                              if (access.reason === "too_early") {
+                                toast.info(
+                                  `Both tutor and student can enter 8 minutes before start (opens in ${formatCountdownDuration(
+                                    Math.ceil(access.msUntilWindowOpens / 1000)
+                                  )}).`
+                                );
+                                if (user) {
+                                  void sendSessionReminderNotification({
+                                    userId: user.id,
+                                    sessionKey: `tutor_bk_${b.id}`,
+                                    title: `Reminder: ${b.subject} Lesson`,
+                                    message: `Your tutoring room opens at ${new Date(
+                                      access.unlocksAtMs
+                                    ).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (8 mins before start).`,
+                                    actionUrl: `/tutor-dashboard`,
+                                  });
+                                }
+                              } else {
+                                toast.error("This tutoring session has already ended or been cancelled.");
+                              }
+                              return;
+                            }
+                            navigate(`/tutoring/room/${b.room_id}`);
+                          }}
+                          className={
+                            access.canJoin
+                              ? "bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs h-9 gap-1.5"
+                              : "border-amber-500/40 text-amber-400 text-xs h-9 gap-1.5"
+                          }
                         >
-                          <Video className="w-4 h-4" />
-                          Enter Tutoring Room
+                          {access.canJoin ? <Video className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
+                          {access.canJoin
+                            ? "Enter Tutoring Room"
+                            : access.reason === "too_early"
+                            ? `Opens in ${formatCountdownDuration(Math.ceil(access.msUntilWindowOpens / 1000))}`
+                            : "Session Closed"}
                         </Button>
                       </div>
                     </Card>
-                  ))}
+                  );
+                  })}
                 </div>
               )}
             </TabsContent>

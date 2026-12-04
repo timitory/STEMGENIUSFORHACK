@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { 
   Video, Calendar, PlayCircle, Users, Clock, ShieldCheck, 
   Sparkles, CheckCircle2, Plus, ArrowRight, BookOpen, Radio, Loader2,
-  Lock, KeyRound
+  Lock, KeyRound, Bell, Zap
 } from "lucide-react";
 import { toast } from "sonner";
 import { 
@@ -22,6 +22,14 @@ import {
   fetchCompletedRecordings, 
   createVirtualClass 
 } from "@/lib/virtualClassService";
+import {
+  syncServerTimeOffset,
+  evaluateJoinAccess,
+  formatCountdownDuration,
+  sendSessionReminderNotification,
+  DURATION_PRESET_MINUTES,
+  VIRTUAL_CLASS_JOIN_WINDOW_MINUTES,
+} from "@/lib/classroomTiming";
 import { getExamTypes } from "@/lib/pastQuestionsService";
 import { VirtualClass, ClassRecording } from "@/types/virtualClasses";
 import { ExamType } from "@/types/pastQuestions";
@@ -46,9 +54,12 @@ export default function VirtualClassesHub() {
   const [newSubject, setNewSubject] = useState("Mathematics");
   const [newTopic, setNewTopic] = useState("");
   const [newExamTypeId, setNewExamTypeId] = useState("");
+  const [newStartMode, setNewStartMode] = useState<"scheduled" | "instant">("scheduled");
   const [newDate, setNewDate] = useState("");
   const [newTime, setNewTime] = useState("17:00");
-  const [newDuration, setNewDuration] = useState(90);
+  const [newDuration, setNewDuration] = useState(60);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [, setClockTick] = useState(0);
   const [newCapacity, setNewCapacity] = useState(1000);
   const [newMeetingFormat, setNewMeetingFormat] = useState<"webinar" | "interactive_meeting">("webinar");
   const [newPasscode, setNewPasscode] = useState("");
@@ -102,6 +113,40 @@ export default function VirtualClassesHub() {
 
     return () => subscription.unsubscribe();
   }, [navigate]);
+
+  useEffect(() => {
+    syncServerTimeOffset().then(setServerOffsetMs).catch(() => {});
+    const timer = setInterval(() => setClockTick((t) => t + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!user || classes.length === 0) return;
+    classes.forEach((cls) => {
+      const isHost = cls.host_id === user.id || cls.co_host_ids?.includes(user.id);
+      if (isHost || (!cls.is_registered && cls.status !== "live")) return;
+      const access = evaluateJoinAccess({
+        scheduledStart: cls.scheduled_start,
+        scheduledEnd: cls.scheduled_end,
+        durationMinutes: cls.duration_minutes,
+        status: cls.status,
+        endedAt: cls.actual_ended_at,
+        isInstant: cls.is_instant,
+        isHostBypass: false,
+        joinWindowMinutes: VIRTUAL_CLASS_JOIN_WINDOW_MINUTES,
+        serverOffsetMs,
+      });
+      if (access.canJoin && cls.status === "scheduled" && !cls.is_instant) {
+        void sendSessionReminderNotification({
+          userId: user.id,
+          sessionKey: `vc_${cls.id}`,
+          title: `Class Opening Soon: ${cls.title}`,
+          message: `The 5-minute join window is open for "${cls.title}". You can enter the classroom now.`,
+          actionUrl: `/virtual-classes/room/${cls.room_id}`,
+        });
+      }
+    });
+  }, [classes, user, serverOffsetMs]);
 
   const loadPublicData = async () => {
     try {
@@ -264,10 +309,18 @@ export default function VirtualClassesHub() {
       return;
     }
 
-    const startDateTime = new Date(`${newDate}T${newTime}:00`);
-    if (startDateTime.getTime() < Date.now()) {
-      toast.error("Please choose a future date and time");
-      return;
+    const isInstant = newStartMode === "instant";
+    let startDateTime = new Date();
+    if (!isInstant) {
+      if (!newDate || !newTime) {
+        toast.error("Please pick a scheduled date and start time");
+        return;
+      }
+      startDateTime = new Date(`${newDate}T${newTime}:00`);
+      if (Number.isNaN(startDateTime.getTime()) || startDateTime.getTime() < Date.now() - 60_000) {
+        toast.error("Please choose a valid current or future date and start time");
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -285,6 +338,7 @@ export default function VirtualClassesHub() {
         passcode: newPasscode.trim() || undefined,
         meetingFormat: newMeetingFormat,
         isRecordingEnabled: true,
+        isInstant,
         registrationSettings: {
           required: newRegRequired,
           collect_info: true,
@@ -301,9 +355,15 @@ export default function VirtualClassesHub() {
         preJoinQuestion: newPreJoinQuestion.trim() || undefined,
       });
 
-      toast.success("Virtual class scheduled! Room link is active.");
       setCreateModalOpen(false);
       setNewPasscode("");
+      if (isInstant && created?.room_id) {
+        toast.success("Instant virtual class launched! Entering room now...");
+        navigate(`/virtual-classes/room/${created.room_id}`);
+        return;
+      }
+
+      toast.success("Virtual class scheduled! Participants can enter 5 minutes before start.");
       const updated = await fetchVirtualClasses(user.id);
       setClasses(updated);
     } catch (err: any) {
@@ -314,8 +374,41 @@ export default function VirtualClassesHub() {
   };
 
   const handleJoinClass = (cls: VirtualClass) => {
+    const isHost = Boolean(user && (cls.host_id === user.id || cls.co_host_ids?.includes(user.id)));
+    const access = evaluateJoinAccess({
+      scheduledStart: cls.scheduled_start,
+      scheduledEnd: cls.scheduled_end,
+      durationMinutes: cls.duration_minutes,
+      status: cls.status,
+      endedAt: cls.actual_ended_at,
+      isInstant: cls.is_instant,
+      isHostBypass: isHost,
+      joinWindowMinutes: VIRTUAL_CLASS_JOIN_WINDOW_MINUTES,
+      serverOffsetMs,
+    });
+
+    if (!access.canJoin) {
+      if (access.reason === "too_early") {
+        const minsLeft = Math.ceil(access.msUntilWindowOpens / 60_000);
+        toast.info(
+          `Participant access opens 5 minutes before start (${minsLeft} min remaining). We will alert you when it opens.`
+        );
+        if (user) {
+          void sendSessionReminderNotification({
+            userId: user.id,
+            sessionKey: `vc_early_${cls.id}`,
+            title: `Reminder Set: ${cls.title}`,
+            message: `Join window opens at ${new Date(access.unlocksAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (5 minutes before start).`,
+            actionUrl: `/virtual-classes`,
+          });
+        }
+        return;
+      }
+      toast.error("This class session has already ended or been cancelled.");
+      return;
+    }
+
     // If the class has a passcode and the user is NOT the host, prompt for passcode
-    const isHost = user && cls.host_id === user.id;
     if (cls.passcode && !isHost) {
       // Check if already entered in this session
       const savedPass = sessionStorage.getItem(`passcode_class_${cls.id}`);
@@ -357,6 +450,22 @@ export default function VirtualClassesHub() {
 
   const upcomingClasses = classes.filter((c) => c.status === "scheduled" || c.status === "live");
   const myRegisteredClasses = classes.filter((c) => c.is_registered);
+  const reminderClasses = upcomingClasses.filter((cls) => {
+    const isHost = Boolean(user && (cls.host_id === user.id || cls.co_host_ids?.includes(user.id)));
+    if (!cls.is_registered && !isHost && cls.status !== "live") return false;
+    const access = evaluateJoinAccess({
+      scheduledStart: cls.scheduled_start,
+      scheduledEnd: cls.scheduled_end,
+      durationMinutes: cls.duration_minutes,
+      status: cls.status,
+      endedAt: cls.actual_ended_at,
+      isInstant: cls.is_instant,
+      isHostBypass: isHost,
+      joinWindowMinutes: VIRTUAL_CLASS_JOIN_WINDOW_MINUTES,
+      serverOffsetMs,
+    });
+    return access.canJoin || (access.reason === "too_early" && access.msUntilWindowOpens <= 30 * 60_000);
+  });
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
@@ -405,6 +514,59 @@ export default function VirtualClassesHub() {
             </div>
           </div>
 
+          {/* REMINDER ALERT BANNER FOR UPCOMING / OPEN CLASSES */}
+          {reminderClasses.length > 0 && (
+            <div className="space-y-2">
+              {reminderClasses.slice(0, 2).map((cls) => {
+                const isHost = Boolean(user && (cls.host_id === user.id || cls.co_host_ids?.includes(user.id)));
+                const access = evaluateJoinAccess({
+                  scheduledStart: cls.scheduled_start,
+                  scheduledEnd: cls.scheduled_end,
+                  durationMinutes: cls.duration_minutes,
+                  status: cls.status,
+                  endedAt: cls.actual_ended_at,
+                  isInstant: cls.is_instant,
+                  isHostBypass: isHost,
+                  joinWindowMinutes: VIRTUAL_CLASS_JOIN_WINDOW_MINUTES,
+                  serverOffsetMs,
+                });
+                return (
+                  <Card
+                    key={`rem-${cls.id}`}
+                    className="p-3.5 sm:px-5 border-amber-500/40 bg-amber-500/10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <Bell className="w-4 h-4 text-amber-400 mt-0.5 shrink-0 animate-bounce" />
+                      <div className="text-xs">
+                        <p className="font-bold text-foreground">
+                          {access.canJoin
+                            ? `Reminder: "${cls.title}" is open for entry!`
+                            : `Reminder: "${cls.title}" opens in ${formatCountdownDuration(
+                                Math.ceil(access.msUntilWindowOpens / 1000)
+                              )}`}
+                        </p>
+                        <p className="text-muted-foreground text-[11px]">
+                          {cls.is_instant
+                            ? "Instant class live now"
+                            : `Scheduled start: ${new Date(cls.scheduled_start).toLocaleString()} • Participant entry opens 5 mins before start`}
+                        </p>
+                      </div>
+                    </div>
+                    {access.canJoin && (
+                      <Button
+                        size="sm"
+                        onClick={() => handleJoinClass(cls)}
+                        className="h-8 text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white shrink-0"
+                      >
+                        Enter Class Now
+                      </Button>
+                    )}
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+
           {/* Main Tabs */}
           <Tabs defaultValue="upcoming" className="space-y-6">
             <TabsList className="bg-secondary/60 p-1 border border-border/50 flex flex-wrap h-auto gap-1 w-full overflow-x-auto">
@@ -435,7 +597,21 @@ export default function VirtualClassesHub() {
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                   {upcomingClasses.map((cls) => {
-                    const isLive = cls.status === "live";
+                    const isLive = cls.status === "live" || Boolean(cls.is_instant);
+                    const isHost = Boolean(
+                      user && (cls.host_id === user.id || cls.co_host_ids?.includes(user.id))
+                    );
+                    const access = evaluateJoinAccess({
+                      scheduledStart: cls.scheduled_start,
+                      scheduledEnd: cls.scheduled_end,
+                      durationMinutes: cls.duration_minutes,
+                      status: cls.status,
+                      endedAt: cls.actual_ended_at,
+                      isInstant: cls.is_instant,
+                      isHostBypass: isHost,
+                      joinWindowMinutes: VIRTUAL_CLASS_JOIN_WINDOW_MINUTES,
+                      serverOffsetMs,
+                    });
                     return (
                       <Card
                         key={cls.id}
@@ -447,10 +623,10 @@ export default function VirtualClassesHub() {
                       >
                         <div className="space-y-3">
                           <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               {isLive ? (
                                 <Badge className="bg-destructive text-destructive-foreground animate-pulse text-[10px] font-bold">
-                                  ● LIVE NOW
+                                  ● {cls.is_instant ? "INSTANT LIVE" : "LIVE NOW"}
                                 </Badge>
                               ) : (
                                 <Badge variant="outline" className="text-[10px] text-primary border-primary/30">
@@ -481,8 +657,18 @@ export default function VirtualClassesHub() {
                             </div>
                             <div className="flex items-center gap-2">
                               <Clock className="w-3.5 h-3.5 text-accent" />
-                              <span>Scheduled: {new Date(cls.scheduled_start).toLocaleString()}</span>
+                              <span>
+                                {cls.is_instant
+                                  ? "Instant Class • Live Now"
+                                  : `Scheduled: ${new Date(cls.scheduled_start).toLocaleString()}`}
+                              </span>
                             </div>
+                            {!isHost && access.reason === "too_early" && (
+                              <p className="text-[11px] text-amber-400 font-medium">
+                                Opens 5 mins before start (in{" "}
+                                {formatCountdownDuration(Math.ceil(access.msUntilWindowOpens / 1000))})
+                              </p>
+                            )}
                           </div>
                         </div>
 
@@ -497,14 +683,40 @@ export default function VirtualClassesHub() {
                             )}
                           </div>
 
-                          {isLive || cls.is_registered ? (
+                          {isHost || access.canJoin ? (
+                            isLive || cls.is_registered || isHost ? (
+                              <Button
+                                size="sm"
+                                onClick={() => handleJoinClass(cls)}
+                                className="bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs h-9 gap-1.5 glow-primary"
+                              >
+                                <Video className="w-4 h-4" />
+                                {isHost && !isLive
+                                  ? "Host / Enter Room"
+                                  : isLive
+                                  ? "Enter Live Class"
+                                  : "Enter Room"}
+                              </Button>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleOpenRegistration(cls)}
+                                className="border-border/60 text-xs h-9 gap-1"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 text-primary" />
+                                Register (Free)
+                              </Button>
+                            )
+                          ) : cls.is_registered ? (
                             <Button
                               size="sm"
+                              variant="outline"
                               onClick={() => handleJoinClass(cls)}
-                              className="bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs h-9 gap-1.5 glow-primary"
+                              className="border-amber-500/40 text-amber-400 text-xs h-9 gap-1.5"
                             >
-                              <Video className="w-4 h-4" />
-                              {isLive ? "Enter Live Class" : "Enter Room"}
+                              <Bell className="w-3.5 h-3.5" />
+                              Opens in {formatCountdownDuration(Math.ceil(access.msUntilWindowOpens / 1000))}
                             </Button>
                           ) : (
                             <Button
@@ -591,23 +803,45 @@ export default function VirtualClassesHub() {
                 </Card>
               ) : (
                 <div className="space-y-3">
-                  {myRegisteredClasses.map((cls) => (
-                    <Card key={cls.id} className="p-4 glass-card border-border/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                      <div className="space-y-1">
-                        <h4 className="font-bold text-sm text-foreground">{cls.title}</h4>
-                        <p className="text-xs text-muted-foreground">
-                          {cls.subject} • {new Date(cls.scheduled_start).toLocaleString()}
-                        </p>
-                      </div>
-                      <Button
-                        size="sm"
-                        onClick={() => handleJoinClass(cls)}
-                        className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs"
-                      >
-                        Enter Room
-                      </Button>
-                    </Card>
-                  ))}
+                  {myRegisteredClasses.map((cls) => {
+                    const isHost = Boolean(
+                      user && (cls.host_id === user.id || cls.co_host_ids?.includes(user.id))
+                    );
+                    const access = evaluateJoinAccess({
+                      scheduledStart: cls.scheduled_start,
+                      scheduledEnd: cls.scheduled_end,
+                      durationMinutes: cls.duration_minutes,
+                      status: cls.status,
+                      endedAt: cls.actual_ended_at,
+                      isInstant: cls.is_instant,
+                      isHostBypass: isHost,
+                      joinWindowMinutes: VIRTUAL_CLASS_JOIN_WINDOW_MINUTES,
+                      serverOffsetMs,
+                    });
+                    return (
+                      <Card key={cls.id} className="p-4 glass-card border-border/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <h4 className="font-bold text-sm text-foreground">{cls.title}</h4>
+                          <p className="text-xs text-muted-foreground">
+                            {cls.subject} • {cls.is_instant ? "Instant Live Class" : new Date(cls.scheduled_start).toLocaleString()}
+                          </p>
+                          {!isHost && access.reason === "too_early" && (
+                            <p className="text-[11px] text-amber-400">
+                              Opens 5m before start (in {formatCountdownDuration(Math.ceil(access.msUntilWindowOpens / 1000))})
+                            </p>
+                          )}
+                        </div>
+                        <Button
+                          size="sm"
+                          variant={!isHost && access.reason === "too_early" ? "outline" : "default"}
+                          onClick={() => handleJoinClass(cls)}
+                          className={!isHost && access.reason === "too_early" ? "border-amber-500/40 text-amber-400 text-xs" : "bg-primary hover:bg-primary/90 text-primary-foreground text-xs"}
+                        >
+                          {!isHost && access.reason === "too_early" ? "Set Reminder" : "Enter Room"}
+                        </Button>
+                      </Card>
+                    );
+                  })}
                 </div>
               )}
             </TabsContent>
@@ -667,51 +901,82 @@ export default function VirtualClassesHub() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-muted-foreground font-semibold block mb-1">
-                  Scheduled Date *
-                </label>
-                <Input
-                  type="date"
-                  value={newDate}
-                  onChange={(e) => setNewDate(e.target.value)}
-                  className="bg-secondary/40 text-xs"
-                />
+            <div>
+              <label className="text-xs text-muted-foreground font-semibold block mb-1.5">
+                Class Start Mode
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={newStartMode === "scheduled" ? "default" : "outline"}
+                  onClick={() => setNewStartMode("scheduled")}
+                  className="text-xs h-9 gap-1.5"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  Schedule Date &amp; Time
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={newStartMode === "instant" ? "default" : "outline"}
+                  onClick={() => setNewStartMode("instant")}
+                  className="text-xs h-9 gap-1.5"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  Start Instant Class Now
+                </Button>
               </div>
-
-              <div>
-                <label className="text-xs text-muted-foreground font-semibold block mb-1">
-                  Start Time *
-                </label>
-                <Select value={newTime} onValueChange={setNewTime}>
-                  <SelectTrigger className="bg-secondary/40 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="10:00">10:00 AM</SelectItem>
-                    <SelectItem value="14:00">02:00 PM</SelectItem>
-                    <SelectItem value="16:00">04:00 PM</SelectItem>
-                    <SelectItem value="17:00">05:00 PM</SelectItem>
-                    <SelectItem value="19:00">07:00 PM</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+              <p className="text-[10px] text-muted-foreground mt-1">
+                {newStartMode === "instant"
+                  ? "Launches immediately as a live class so anyone can join right away."
+                  : "Pick any date & start time. Participants can join starting 5 minutes before class."}
+              </p>
             </div>
+
+            {newStartMode === "scheduled" && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-muted-foreground font-semibold block mb-1">
+                    Scheduled Date *
+                  </label>
+                  <Input
+                    type="date"
+                    value={newDate}
+                    onChange={(e) => setNewDate(e.target.value)}
+                    className="bg-secondary/40 text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs text-muted-foreground font-semibold block mb-1">
+                    Start Time *
+                  </label>
+                  <Input
+                    type="time"
+                    value={newTime}
+                    onChange={(e) => setNewTime(e.target.value)}
+                    className="bg-secondary/40 text-xs"
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="text-xs text-muted-foreground font-semibold block mb-1">
                   Duration (Minutes)
                 </label>
-                <Select value={String(newDuration)} onValueChange={(v) => setNewDuration(parseInt(v))}>
+                <Select value={String(newDuration)} onValueChange={(v) => setNewDuration(parseInt(v, 10))}>
                   <SelectTrigger className="bg-secondary/40 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="60">60 Minutes</SelectItem>
-                    <SelectItem value="90">90 Minutes (Standard)</SelectItem>
-                    <SelectItem value="120">120 Minutes (Full Exam Revision)</SelectItem>
+                    {DURATION_PRESET_MINUTES.map((mins) => (
+                      <SelectItem key={mins} value={String(mins)}>
+                        {mins} Minutes{mins === 60 ? " (Standard)" : ""}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -804,7 +1069,7 @@ export default function VirtualClassesHub() {
               className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold gap-1.5"
             >
               {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              Publish Scheduled Class
+              {newStartMode === "instant" ? "Start Instant Class Now" : "Publish Scheduled Class"}
             </Button>
           </DialogFooter>
         </DialogContent>
