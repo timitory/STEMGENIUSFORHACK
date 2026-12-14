@@ -215,7 +215,7 @@ export function FeedbackManagement({ feedbacks, onRefresh, onLogActivity }: Feed
       {/* View Dialog */}
       <Dialog open={!!viewDialog} onOpenChange={() => setViewDialog(null)}>
         <DialogContent className="max-w-lg">
-          <DialogHeader><DialogTitle>Feedback Details</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Enter Feedback Details</DialogTitle></DialogHeader>
           {viewDialog && (
             <div className="space-y-4">
               <div className="flex items-center gap-2">
