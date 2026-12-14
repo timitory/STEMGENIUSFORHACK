@@ -521,6 +521,11 @@ export default function UniversityPastQuestions() {
                   collection={col}
                   onOpenPDF={handleOpenPDF}
                   onStartPractice={handleOpenCBTModal}
+                  onPractiseSteeplechase={(c) =>
+                    navigate(
+                      `/clinical-lab/steeplechase?subject=${encodeURIComponent(c.subject || "all")}`
+                    )
+                  }
                 />
               ))}
             </div>
@@ -705,10 +710,12 @@ function CollectionCard({
   collection,
   onOpenPDF,
   onStartPractice,
+  onPractiseSteeplechase,
 }: {
   collection: PastQuestionCollection;
   onOpenPDF: (c: PastQuestionCollection, docType?: "question" | "answers" | "marking_scheme") => void;
   onStartPractice: (c: PastQuestionCollection) => void;
+  onPractiseSteeplechase: (c: PastQuestionCollection) => void;
 }) {
   const structureType =
     collection.exam_structures?.structure_type ||
@@ -852,6 +859,15 @@ function CollectionCard({
           <Sparkles className="w-3.5 h-3.5" />
           Practise CBT Exam Mode
           <ArrowRight className="w-3 h-3" />
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => onPractiseSteeplechase(collection)}
+          className="w-full col-span-1 sm:col-span-2 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 text-xs font-semibold gap-1.5 h-8"
+        >
+          <Clock className="w-3.5 h-3.5" />
+          Practise this topic in Steeplechase
         </Button>
       </div>
     </Card>

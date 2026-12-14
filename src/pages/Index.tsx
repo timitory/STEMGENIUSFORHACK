@@ -12,7 +12,7 @@ import { PremiumBanner } from "@/components/dashboard/PremiumBanner";
 import { AIDialog } from "@/components/dashboard/AIDialog";
 import { 
   Calculator, Beaker, Cpu, Brain, Mic, Lightbulb, BookOpen, Video, FileText, Atom, GraduationCap, PlayCircle, Briefcase,
-  Rocket, Flame, Target, Zap, Trophy, Plus, Users, Radio, Sparkles
+  Rocket, Flame, Target, Zap, Trophy, Plus, Users, Radio, Sparkles, Stethoscope
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -138,6 +138,7 @@ export default function Index() {
   }
 
   const features = [
+    { title: "Clinical & Practical Lab", description: "Medical Steeplechase, OSCEs, AI Patients, 3D Anatomy & Viva Voce", icon: <Stethoscope className="w-5 h-5" />, badge: "Medical Lab", path: "/clinical-lab", color: "from-emerald-500/25 to-primary/15" },
     { title: "Past Questions Hub", description: "JAMB, WAEC, NECO & University CBT exam preparation", icon: <GraduationCap className="w-5 h-5" />, badge: "Exams", path: "/past-questions", color: "from-primary/25 to-accent/10" },
     { title: "Tutor Marketplace", description: "Book 1-on-1 and group lessons with verified Nigerian educators", icon: <Users className="w-5 h-5" />, badge: "Live Tutors", path: "/tutors", color: "from-accent/25 to-primary/10" },
     { title: "Live Virtual Classes", description: "Interactive 1,000+ seat webinars, live Q&A & recorded masterclasses", icon: <Radio className="w-5 h-5" />, badge: "Webinars", path: "/virtual-classes", color: "from-destructive/25 to-primary/10" },
@@ -155,7 +156,8 @@ export default function Index() {
   ];
 
   const quickActions = [
-    { label: "Past Questions", icon: <GraduationCap className="w-4 h-4" />, path: "/past-questions", accent: true },
+    { label: "Clinical Lab", icon: <Stethoscope className="w-4 h-4" />, path: "/clinical-lab", accent: true },
+    { label: "Past Questions", icon: <GraduationCap className="w-4 h-4" />, path: "/past-questions", accent: false },
     { label: "Find Tutor", icon: <Users className="w-4 h-4" />, path: "/tutors", accent: false },
     { label: "Live Classes", icon: <Radio className="w-4 h-4" />, path: "/virtual-classes", accent: false },
     { label: "AI Chat", icon: <Brain className="w-4 h-4" />, path: "/ai-chat", accent: false },

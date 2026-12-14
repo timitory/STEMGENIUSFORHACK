@@ -58,6 +58,17 @@ import AboutUs from "./pages/AboutUs";
 import PrivacyPolicy from "./pages/PrivacyPolicy";
 import TermsOfService from "./pages/TermsOfService";
 import AIChat from "./pages/AIChat";
+import ClinicalLabHub from "./pages/clinical/ClinicalLabHub";
+import SteeplechaseSimulator from "./pages/clinical/SteeplechaseSimulator";
+import OSCESimulator from "./pages/clinical/OSCESimulator";
+import ClinicalCaseSimulator from "./pages/clinical/ClinicalCaseSimulator";
+import VivaVoceSimulator from "./pages/clinical/VivaVoceSimulator";
+import Anatomy3DLab from "./pages/clinical/Anatomy3DLab";
+import ClinicalInterpretationLab from "./pages/clinical/ClinicalInterpretationLab";
+import ProceduralSkillsLab from "./pages/clinical/ProceduralSkillsLab";
+import MockExamCentre from "./pages/clinical/MockExamCentre";
+import ClinicalPerformanceDashboard from "./pages/clinical/ClinicalPerformanceDashboard";
+import ClinicalEducatorPage from "./pages/clinical/ClinicalEducatorPage";
 
 const queryClient = new QueryClient();
 
@@ -137,6 +148,18 @@ const App = () => (
           <Route path="/virtual-classes" element={<VirtualClassesHub />} />
           <Route path="/virtual-classes/room/:roomId" element={<VirtualClassroomRoom />} />
           <Route path="/virtual-classes/summary/:roomId" element={<ClassSummaryView />} />
+          {/* Clinical & Practical Lab */}
+          <Route path="/clinical-lab" element={<ClinicalLabHub />} />
+          <Route path="/clinical-lab/steeplechase" element={<SteeplechaseSimulator />} />
+          <Route path="/clinical-lab/osce" element={<OSCESimulator />} />
+          <Route path="/clinical-lab/cases" element={<ClinicalCaseSimulator />} />
+          <Route path="/clinical-lab/viva" element={<VivaVoceSimulator />} />
+          <Route path="/clinical-lab/anatomy-3d" element={<Anatomy3DLab />} />
+          <Route path="/clinical-lab/interpretation" element={<ClinicalInterpretationLab />} />
+          <Route path="/clinical-lab/procedures" element={<ProceduralSkillsLab />} />
+          <Route path="/clinical-lab/mock-exams" element={<MockExamCentre />} />
+          <Route path="/clinical-lab/performance" element={<ClinicalPerformanceDashboard />} />
+          <Route path="/clinical-lab/educator" element={<ClinicalEducatorPage />} />
           {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
           <Route path="*" element={<NotFound />} />
         </Routes>

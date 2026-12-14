@@ -38,8 +38,12 @@ import {
   captureScreenShareStream,
   isScreenShareSupported,
   syncPeerSendersAndRenegotiate,
+  applyAdaptiveVideoBitrate,
+  collectDetailedPeerStats,
   type IceServerConfig,
   type ConnectionDiagnostics,
+  type DetailedPeerStats,
+  type WebRtcDiagnosticEvent,
   type DynamicMeetingRecorderController,
 } from "@/lib/webrtcService";
 import {
@@ -344,6 +348,12 @@ export default function VirtualClassroomRoom() {
   const pendingIceCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const iceConfigRef = useRef<IceServerConfig | null>(null);
   const [peerDiagnostics, setPeerDiagnostics] = useState<Map<string, ConnectionDiagnostics>>(new Map());
+  const [detailedPeerStats, setDetailedPeerStats] = useState<Map<string, DetailedPeerStats>>(new Map());
+  const [webrtcLogs, setWebrtcLogs] = useState<WebRtcDiagnosticEvent[]>([]);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const makingOfferMapRef = useRef<Map<string, boolean>>(new Map());
+  const peerLeaveGraceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const persistentAudioCtxRef = useRef<AudioContext | null>(null);
   const [remotePeers, setRemotePeers] = useState<Array<{
     userId: string;
     name: string;
@@ -370,6 +380,27 @@ export default function VirtualClassroomRoom() {
     videoActive: false,
     isScreenSharing: false,
   });
+
+  const appendWebRtcLog = (
+    event: string,
+    peerId?: string,
+    pc?: RTCPeerConnection | null,
+    detail?: string
+  ) => {
+    const entry: WebRtcDiagnosticEvent = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      roomId: virtualClass?.id || roomId || "unknown",
+      participantId: user?.id || "anon",
+      peerId,
+      event,
+      connectionState: pc?.connectionState,
+      iceState: pc?.iceConnectionState,
+      signalingState: pc?.signalingState,
+      detail,
+    };
+    setWebrtcLogs((prev) => [entry, ...prev].slice(0, 120));
+  };
 
   useEffect(() => {
     profileNameRef.current = profile?.name || "Participant";
@@ -625,14 +656,22 @@ export default function VirtualClassroomRoom() {
     });
 
     for (const [remoteUserId, pc] of peerConnectionsRef.current.entries()) {
+      await applyAdaptiveVideoBitrate(
+        pc,
+        peerConnectionsRef.current.size,
+        sharingNow
+      );
       await syncPeerSendersAndRenegotiate(pc, {
         videoTrack: activeVideoTrack,
         videoStream: activeVideoStream,
         audioTrack: activeAudioTrack,
         audioStream: activeAudioStream,
         onRenegotiate: async () => {
-          if (!user || !channelRef.current) return;
+          if (!user || !channelRef.current || pc.connectionState === "closed") return;
+          if (makingOfferMapRef.current.get(remoteUserId)) return;
+          makingOfferMapRef.current.set(remoteUserId, true);
           try {
+            appendWebRtcLog("negotiation_started", remoteUserId, pc, "Sender sync renegotiation");
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
             channelRef.current.send({
@@ -645,8 +684,11 @@ export default function VirtualClassroomRoom() {
                 sdp: offer,
               },
             });
+            appendWebRtcLog("offer_created", remoteUserId, pc);
           } catch (err) {
-            console.warn(`[Webinar] Renegotiation offer failed for ${remoteUserId}:`, err);
+            console.warn(`[TutoringRoom/Webinar] Renegotiation offer failed for ${remoteUserId}:`, err);
+          } finally {
+            makingOfferMapRef.current.set(remoteUserId, false);
           }
         },
       });
@@ -780,7 +822,7 @@ export default function VirtualClassroomRoom() {
     if (!AudioCtx) return;
 
     const monitors: Array<{ userId: string; analyser: AnalyserNode; source: MediaStreamAudioSourceNode; data: Uint8Array }> = [];
-    let ctx: AudioContext | null = null;
+    let ctx = persistentAudioCtxRef.current;
 
     const addStreamMonitor = (uid: string, stream: MediaStream | null | undefined) => {
       if (!ctx || !stream) return;
@@ -799,7 +841,13 @@ export default function VirtualClassroomRoom() {
     };
 
     try {
-      ctx = new AudioCtx();
+      if (!ctx || ctx.state === "closed") {
+        ctx = new AudioCtx();
+        persistentAudioCtxRef.current = ctx;
+      }
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
+      }
       if (user?.id && micActive) {
         addStreamMonitor(user.id, localStreamRef.current);
       }
@@ -812,7 +860,6 @@ export default function VirtualClassroomRoom() {
 
     if (monitors.length === 0) {
       setSpeakingUserIds(new Set());
-      if (ctx) ctx.close().catch(() => {});
       return;
     }
 
@@ -840,9 +887,35 @@ export default function VirtualClassroomRoom() {
           // ignore
         }
       });
-      if (ctx) ctx.close().catch(() => {});
     };
   }, [audioTrackMonitorKey, user?.id]);
+
+  // Periodic getStats() telemetry sampler for Host/Dev diagnostics & true media-flow monitoring
+  useEffect(() => {
+    if (!user?.id || (!diagnosticsOpen && !isHost && !import.meta.env.DEV)) return;
+    const sampleAll = async () => {
+      const entries = Array.from(peerConnectionsRef.current.entries());
+      if (entries.length === 0) {
+        setDetailedPeerStats(new Map());
+        return;
+      }
+      const results = await Promise.all(
+        entries.map(async ([peerId, pc]) => {
+          const stats = await collectDetailedPeerStats(
+            peerId,
+            pc,
+            localStreamRef.current,
+            remoteStreamsRef.current.get(peerId) ?? null
+          );
+          return [peerId, stats] as const;
+        })
+      );
+      setDetailedPeerStats(new Map(results));
+    };
+    void sampleAll();
+    const t = setInterval(() => void sampleAll(), diagnosticsOpen ? 2500 : 6000);
+    return () => clearInterval(t);
+  }, [diagnosticsOpen, isHost, user?.id, remotePeers.length]);
 
   // Setup Supabase Realtime channel with Presence and broadcast sync (following Tutor Marketplace's
   // proven startup order: await ICE/TURN config BEFORE subscribing and use stable refs to prevent teardowns)
@@ -876,11 +949,14 @@ export default function VirtualClassroomRoom() {
       if (isDisposed || !activeChannel || pc.connectionState === "closed") return;
       const now = Date.now();
       const rec = autoReconnectAttemptsRef.current.get(remoteUserId) ?? { count: 0, lastAt: 0 };
-      if (rec.count >= 2 || now - rec.lastAt < 6000) return;
+      const backoffMs = Math.min(24000, 3000 * Math.pow(2, rec.count));
+      if (rec.count >= 4 || now - rec.lastAt < backoffMs || makingOfferMapRef.current.get(remoteUserId)) return;
 
       autoReconnectAttemptsRef.current.set(remoteUserId, { count: rec.count + 1, lastAt: now });
+      appendWebRtcLog("reconnection_started", remoteUserId, pc, `${reason} (attempt ${rec.count + 1}/4)`);
       console.warn(`[Webinar] Scheduling ICE restart for ${remoteUserId} (${reason}, attempt ${rec.count + 1})`);
       void (async () => {
+        makingOfferMapRef.current.set(remoteUserId, true);
         try {
           if (isDisposed || pc.connectionState === "closed") return;
           pc.restartIce();
@@ -897,9 +973,12 @@ export default function VirtualClassroomRoom() {
                 sdp: offer,
               },
             });
+            appendWebRtcLog("offer_created", remoteUserId, pc, "ICE restart offer");
           }
         } catch (err) {
           console.warn(`[Webinar] Auto ICE restart failed for ${remoteUserId}:`, err);
+        } finally {
+          makingOfferMapRef.current.set(remoteUserId, false);
         }
       })();
     };
@@ -922,6 +1001,7 @@ export default function VirtualClassroomRoom() {
               }
             });
             remoteStreamsRef.current.set(remoteUserId, existingStream);
+            appendWebRtcLog("remote_track_received", remoteUserId, pc, `kind=${track.kind}`);
 
             const refreshRemotePeer = () => {
               setRemotePeers((prev) => {
@@ -967,9 +1047,12 @@ export default function VirtualClassroomRoom() {
                 clearTimeout(pendingTimer);
                 disconnectTimers.delete(remoteUserId);
               }
+              const hadRetries = (autoReconnectAttemptsRef.current.get(remoteUserId)?.count ?? 0) > 0;
               autoReconnectAttemptsRef.current.set(remoteUserId, { count: 0, lastAt: 0 });
+              appendWebRtcLog(hadRetries ? "reconnection_succeeded" : "peer_connected", remoteUserId, pc);
+              void applyAdaptiveVideoBitrate(pc!, peerConnectionsRef.current.size, mediaStateRef.current.isScreenSharing);
             } else if (state === "disconnected") {
-              console.warn(`[Webinar] Peer ${remoteUserId} disconnected; monitoring recovery...`);
+              appendWebRtcLog("peer_disconnected", remoteUserId, pc, "Monitoring ICE recovery");
               if (!pendingTimer) {
                 disconnectTimers.set(
                   remoteUserId,
@@ -978,10 +1061,11 @@ export default function VirtualClassroomRoom() {
                     if (pc && (pc.connectionState === "disconnected" || pc.connectionState === "failed")) {
                       scheduleIceRestartOffer(remoteUserId, pc, "prolonged-disconnect");
                     }
-                  }, 4500)
+                  }, 3500)
                 );
               }
             } else if (state === "failed") {
+              appendWebRtcLog("peer_failed", remoteUserId, pc);
               if (pendingTimer) {
                 clearTimeout(pendingTimer);
                 disconnectTimers.delete(remoteUserId);
@@ -995,6 +1079,7 @@ export default function VirtualClassroomRoom() {
               peerConnectionsRef.current.delete(remoteUserId);
               remoteStreamsRef.current.delete(remoteUserId);
               pendingIceCandidatesRef.current.delete(remoteUserId);
+              makingOfferMapRef.current.delete(remoteUserId);
               setRemotePeers((prev) => prev.filter((p) => p.userId !== remoteUserId));
             }
           },
@@ -1005,6 +1090,12 @@ export default function VirtualClassroomRoom() {
               next.set(remoteUserId, diag);
               return next;
             });
+          },
+          {
+            preallocateAudioVideo: true,
+            onIceStateChange: (iceState) => {
+              appendWebRtcLog("ice_state_changed", remoteUserId, pc, `ice=${iceState}`);
+            },
           }
         );
         peerConnectionsRef.current.set(remoteUserId, pc);
@@ -1032,11 +1123,17 @@ export default function VirtualClassroomRoom() {
       channel
         .on("broadcast", { event: "webrtc_peer_join" }, async ({ payload }) => {
           if (payload.userId === userId) return;
+          const graceTimer = peerLeaveGraceTimersRef.current.get(payload.userId);
+          if (graceTimer) {
+            clearTimeout(graceTimer);
+            peerLeaveGraceTimersRef.current.delete(payload.userId);
+          }
+
           const now = Date.now();
           const lastOfferAt = recentPeerOfferAtRef.current.get(payload.userId) ?? 0;
           const pc = getOrCreatePeerConnection(payload.userId, payload.name);
+          appendWebRtcLog("participant_joined", payload.userId, pc, payload.name);
 
-          // Ensure new joiner appears in remotePeers even before sending tracks
           setRemotePeers((prev) => {
             if (prev.some((p) => p.userId === payload.userId)) return prev;
             const emptyStream = remoteStreamsRef.current.get(payload.userId) ?? new MediaStream();
@@ -1053,18 +1150,21 @@ export default function VirtualClassroomRoom() {
             ];
           });
 
-          // Skip duplicate rapid offers if peer already has a live connected/connecting exchange
+          // Skip duplicate rapid offers if peer already has an active or in-flight session
           if (
-            pc.connectionState === "connected" &&
-            pc.signalingState === "stable" &&
-            now - lastOfferAt < 4000
+            (pc.connectionState === "connected" || pc.connectionState === "connecting") &&
+            now - lastOfferAt < 6000
           ) {
             return;
           }
+          if (makingOfferMapRef.current.get(payload.userId) || pc.signalingState !== "stable") {
+            return;
+          }
 
+          makingOfferMapRef.current.set(payload.userId, true);
           try {
-            if (pc.signalingState !== "stable") return;
             recentPeerOfferAtRef.current.set(payload.userId, now);
+            appendWebRtcLog("negotiation_started", payload.userId, pc, "Initial join offer");
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
             channel.send({
@@ -1077,8 +1177,11 @@ export default function VirtualClassroomRoom() {
                 sdp: offer,
               },
             });
+            appendWebRtcLog("offer_created", payload.userId, pc);
           } catch (err) {
             console.warn("Error creating WebRTC offer:", err);
+          } finally {
+            makingOfferMapRef.current.set(payload.userId, false);
           }
         })
         .on("broadcast", { event: "webrtc_offer" }, async ({ payload }) => {
@@ -1086,12 +1189,18 @@ export default function VirtualClassroomRoom() {
           const pc = getOrCreatePeerConnection(payload.fromUserId, payload.name);
           try {
             const isPolite = userId < payload.fromUserId;
-            if (pc.signalingState !== "stable") {
+            const makingOffer = Boolean(makingOfferMapRef.current.get(payload.fromUserId));
+            const offerCollision = makingOffer || pc.signalingState !== "stable";
+
+            if (offerCollision) {
               if (!isPolite) {
+                appendWebRtcLog("offer_collision_ignored", payload.fromUserId, pc, "Impolite peer ignored colliding offer");
                 return;
               }
               await pc.setLocalDescription({ type: "rollback" } as RTCSessionDescriptionInit);
+              appendWebRtcLog("offer_collision_rollback", payload.fromUserId, pc, "Polite peer rolled back cleanly");
             }
+
             await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
             await flushPendingIceCandidates(payload.fromUserId, pc);
             const answer = await pc.createAnswer();
@@ -1112,6 +1221,7 @@ export default function VirtualClassroomRoom() {
             try {
               await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
               await flushPendingIceCandidates(payload.fromUserId, pc);
+              appendWebRtcLog("answer_received", payload.fromUserId, pc);
             } catch (err) {
               console.warn("Error setting remote answer:", err);
             }
@@ -1128,8 +1238,10 @@ export default function VirtualClassroomRoom() {
             }
           } else {
             const existing = pendingIceCandidatesRef.current.get(payload.fromUserId) ?? [];
-            existing.push(payload.candidate);
-            pendingIceCandidatesRef.current.set(payload.fromUserId, existing);
+            if (existing.length < 40) {
+              existing.push(payload.candidate);
+              pendingIceCandidatesRef.current.set(payload.fromUserId, existing);
+            }
           }
         })
         .on("broadcast", { event: "media_state_updated" }, ({ payload }) => {
@@ -1296,32 +1408,49 @@ export default function VirtualClassroomRoom() {
           }
         })
         .on("presence", { event: "leave" }, ({ key }) => {
-          if (!key) return;
-          activeScreenSharersMapRef.current.delete(key);
-          recentPeerOfferAtRef.current.delete(key);
-          autoReconnectAttemptsRef.current.delete(key);
-          const pendingTimer = disconnectTimers.get(key);
-          if (pendingTimer) {
-            clearTimeout(pendingTimer);
-            disconnectTimers.delete(key);
-          }
-          const pc = peerConnectionsRef.current.get(key);
-          if (pc) {
-            try {
-              pc.close();
-            } catch (err) {
-              console.debug("Peer close notice:", err);
+          if (!key || key === userId) return;
+          // 8-second grace period so transient WebSocket hiccups do NOT tear down live WebRTC streams
+          if (peerLeaveGraceTimersRef.current.has(key)) return;
+          appendWebRtcLog("participant_presence_leave_grace", key, peerConnectionsRef.current.get(key));
+
+          const graceTimer = setTimeout(() => {
+            peerLeaveGraceTimersRef.current.delete(key);
+            const stateNow = activeChannel?.presenceState?.() as Record<string, unknown[]> | undefined;
+            const returnedInPresence = Boolean(stateNow && key in stateNow);
+            const pcNow = peerConnectionsRef.current.get(key);
+            if (returnedInPresence || pcNow?.connectionState === "connected") {
+              return;
             }
-            peerConnectionsRef.current.delete(key);
-          }
-          remoteStreamsRef.current.delete(key);
-          pendingIceCandidatesRef.current.delete(key);
-          setRemotePeers((prev) => prev.filter((p) => p.userId !== key));
-          setActiveScreenSharer((prev) => {
-            if (prev?.userId !== key) return prev;
-            const remaining = Array.from(activeScreenSharersMapRef.current.values());
-            return remaining[0] ?? null;
-          });
+
+            appendWebRtcLog("participant_left", key, pcNow, "Closed after grace timeout");
+            activeScreenSharersMapRef.current.delete(key);
+            recentPeerOfferAtRef.current.delete(key);
+            autoReconnectAttemptsRef.current.delete(key);
+            makingOfferMapRef.current.delete(key);
+            const pendingTimer = disconnectTimers.get(key);
+            if (pendingTimer) {
+              clearTimeout(pendingTimer);
+              disconnectTimers.delete(key);
+            }
+            if (pcNow) {
+              try {
+                pcNow.close();
+              } catch (err) {
+                console.debug("Peer close notice:", err);
+              }
+              peerConnectionsRef.current.delete(key);
+            }
+            remoteStreamsRef.current.delete(key);
+            pendingIceCandidatesRef.current.delete(key);
+            setRemotePeers((prev) => prev.filter((p) => p.userId !== key));
+            setActiveScreenSharer((prev) => {
+              if (prev?.userId !== key) return prev;
+              const remaining = Array.from(activeScreenSharersMapRef.current.values());
+              return remaining[0] ?? null;
+            });
+          }, 8000);
+
+          peerLeaveGraceTimersRef.current.set(key, graceTimer);
         })
         .on("broadcast", { event: "recording_status" }, ({ payload }) => {
           setIsRecording(payload.isRecording);
@@ -1394,11 +1523,20 @@ export default function VirtualClassroomRoom() {
     const peerConns = peerConnectionsRef.current;
     const remoteStreams = remoteStreamsRef.current;
     const pendingIce = pendingIceCandidatesRef.current;
+    const graceTimers = peerLeaveGraceTimersRef.current;
+    const makingOfferMap = makingOfferMapRef.current;
 
     return () => {
       isDisposed = true;
       disconnectTimers.forEach((t) => clearTimeout(t));
       disconnectTimers.clear();
+      graceTimers.forEach((t) => clearTimeout(t));
+      graceTimers.clear();
+      makingOfferMap.clear();
+      if (persistentAudioCtxRef.current && persistentAudioCtxRef.current.state !== "closed") {
+        persistentAudioCtxRef.current.close().catch(() => {});
+        persistentAudioCtxRef.current = null;
+      }
       channelRef.current = null;
       if (activeChannel) {
         supabase.removeChannel(activeChannel);
@@ -1463,7 +1601,7 @@ export default function VirtualClassroomRoom() {
     if (!canUseCamera) return;
 
     if (videoActive) {
-      // Turn camera off: stop video tracks and detach from stream without interrupting audio
+      // Turn camera off: replaceTrack(null) via syncLocalTracksToPeers keeps audio & transceiver intact
       if (localStreamRef.current) {
         localStreamRef.current.getVideoTracks().forEach((track) => {
           track.stop();
@@ -1474,40 +1612,51 @@ export default function VirtualClassroomRoom() {
       if (!isScreenSharing) {
         attachVideoStream(null);
       }
+      appendWebRtcLog("camera_disabled", undefined, null);
       await syncLocalTracksToPeers();
       toast.info("Camera turned off");
     } else {
       try {
         let camStream: MediaStream;
+        const peerTotal = peerConnectionsRef.current.size;
+        const idealWidth = peerTotal >= 4 ? 640 : 960;
+        const idealHeight = peerTotal >= 4 ? 360 : 540;
+        const maxFps = peerTotal >= 4 ? 15 : 24;
         try {
           camStream = await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+            video: {
+              width: { ideal: idealWidth, max: 1280 },
+              height: { ideal: idealHeight, max: 720 },
+              frameRate: { ideal: maxFps, max: 24 },
+              facingMode: "user",
+            },
           });
         } catch {
           camStream = await navigator.mediaDevices.getUserMedia({ video: true });
         }
         const videoTrack = camStream.getVideoTracks()[0];
+        appendWebRtcLog("local_track_acquired", undefined, null, `video:${videoTrack.label}`);
         videoTrack.onended = () => {
+          appendWebRtcLog("local_track_ended", undefined, null, "video ended");
           setVideoActive(false);
           if (!isScreenSharing) attachVideoStream(null);
-          syncLocalTracksToPeers();
+          void syncLocalTracksToPeers();
         };
 
         if (!localStreamRef.current) {
           localStreamRef.current = new MediaStream();
         }
-        // Remove any stale video tracks first
         localStreamRef.current.getVideoTracks().forEach((t) => {
           t.stop();
           localStreamRef.current!.removeTrack(t);
         });
         localStreamRef.current.addTrack(videoTrack);
 
-        // Re-assign srcObject so the browser picks up the new track
         if (!isScreenSharing) {
           attachVideoStream(localStreamRef.current);
         }
         setVideoActive(true);
+        appendWebRtcLog("camera_enabled", undefined, null);
         await syncLocalTracksToPeers();
         toast.success("Camera started");
       } catch (err: any) {
@@ -1536,6 +1685,7 @@ export default function VirtualClassroomRoom() {
         });
       }
       setMicActive(false);
+      appendWebRtcLog("mic_disabled", undefined, null);
       await syncLocalTracksToPeers();
       toast.info("Microphone muted");
     } else {
@@ -1547,12 +1697,14 @@ export default function VirtualClassroomRoom() {
           existingAudioTracks.forEach((track) => (track.enabled = true));
         } else {
           const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true },
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           });
           const audioTrack = stream.getAudioTracks()[0];
+          appendWebRtcLog("local_track_acquired", undefined, null, `audio:${audioTrack.label}`);
           audioTrack.onended = () => {
+            appendWebRtcLog("local_track_ended", undefined, null, "audio ended");
             setMicActive(false);
-            syncLocalTracksToPeers();
+            void syncLocalTracksToPeers();
           };
           if (localStreamRef.current) {
             localStreamRef.current.getAudioTracks().forEach((t) => localStreamRef.current!.removeTrack(t));
@@ -1562,6 +1714,7 @@ export default function VirtualClassroomRoom() {
           }
         }
         setMicActive(true);
+        appendWebRtcLog("mic_enabled", undefined, null);
         await syncLocalTracksToPeers();
         toast.success("Microphone unmuted");
       } catch (err: any) {
@@ -1728,8 +1881,11 @@ export default function VirtualClassroomRoom() {
 
   const handleReconnectPeer = async (targetUserId: string) => {
     const pc = peerConnectionsRef.current.get(targetUserId);
-    if (!pc || !user || !channelRef.current) return;
+    if (!pc || !user || !channelRef.current || pc.connectionState === "closed") return;
+    if (makingOfferMapRef.current.get(targetUserId)) return;
+    makingOfferMapRef.current.set(targetUserId, true);
     try {
+      appendWebRtcLog("reconnection_started", targetUserId, pc, "Manual ICE restart");
       pc.restartIce();
       if (pc.signalingState === "stable") {
         const offer = await pc.createOffer({ iceRestart: true });
@@ -1744,10 +1900,13 @@ export default function VirtualClassroomRoom() {
             sdp: offer,
           },
         });
+        appendWebRtcLog("offer_created", targetUserId, pc, "Manual ICE restart offer");
       }
       toast.info("Reconnecting peer connection...");
     } catch (err) {
       console.warn("Peer reconnect failed:", err);
+    } finally {
+      makingOfferMapRef.current.set(targetUserId, false);
     }
   };
 
@@ -3443,12 +3602,23 @@ export default function VirtualClassroomRoom() {
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h4 className="text-xs font-bold text-foreground">
-                    Connected Participants ({attendeeCount})
+                    Participants ({attendeeCount})
                   </h4>
                   <p className="text-[11px] text-muted-foreground">
-                    Live speaking status &amp; WebRTC diagnostics
+                    Live presence, peer state &amp; active A/V transmission
                   </p>
                 </div>
+                {(isHost || import.meta.env.DEV) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setDiagnosticsOpen(true)}
+                    className="h-7 px-2 text-[10px] gap-1 shrink-0"
+                  >
+                    <Wifi className="w-3 h-3 text-primary" />
+                    WebRTC Stats
+                  </Button>
+                )}
               </div>
 
               {isHost && (
@@ -3486,14 +3656,22 @@ export default function VirtualClassroomRoom() {
                 ).map((p) => {
                   const isSelf = p.userId === user?.id;
                   const remotePeer = remotePeers.find((rp) => rp.userId === p.userId);
-                  const connState = isSelf ? "connected" : peerConnectionStates.get(p.userId) || "connecting";
+                  const connState = isSelf ? "connected" : peerConnectionStates.get(p.userId) || "signalling";
                   const diag = peerDiagnostics.get(p.userId);
+                  const liveStats = detailedPeerStats.get(p.userId);
                   const isSpeakingNow = speakingUserIds.has(p.userId);
                   const isMuted = mutedParticipantIds.includes(p.userId);
                   const isScreenBlocked = blockedScreenShareIds.includes(p.userId);
                   const liveMic = isSelf ? micActive : (remotePeer?.hasAudio ?? p.micActive);
                   const liveVideo = isSelf ? videoActive : (remotePeer?.hasVideo ?? p.videoActive);
                   const liveScreen = isSelf ? isScreenSharing : (remotePeer?.isScreenSharing ?? p.isScreenSharing);
+                  const connLabel = isSelf
+                    ? "Local host/client"
+                    : connState === "connected"
+                      ? liveStats?.hasMediaFlow
+                        ? "Media Active"
+                        : "Peer Linked (Idle)"
+                      : connState;
 
                   return (
                     <Card key={p.userId} className="p-3 glass-card border-border/60 space-y-2">
@@ -3531,7 +3709,7 @@ export default function VirtualClassroomRoom() {
                                 }`}
                               >
                                 <Wifi className="w-2.5 h-2.5" />
-                                {connState}
+                                {connLabel}
                                 {diag?.rtt !== undefined && ` (${diag.rtt}ms)`}
                               </span>
                               {isSpeakingNow && (
@@ -3786,6 +3964,93 @@ export default function VirtualClassroomRoom() {
         content={lightboxContent}
         onClose={() => setLightboxContent(null)}
       />
+
+      {/* HOST / DEV WEBRTC DIAGNOSTICS INSPECTOR (Never exposed to ordinary students) */}
+      {(isHost || import.meta.env.DEV) && (
+        <Dialog open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen}>
+          <DialogContent className="max-w-4xl max-h-[88vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2 text-base">
+                <Wifi className="w-4 h-4 text-primary" />
+                Live Virtual Class WebRTC Diagnostics
+              </DialogTitle>
+              <DialogDescription className="text-xs">
+                Real-time peer connection states, RTCPeerConnection.getStats() telemetry, and signalling lifecycle events.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4 text-xs">
+              <div className="space-y-2">
+                <h4 className="font-bold uppercase tracking-wide text-[11px] text-muted-foreground">
+                  Peer Connections ({peerConnectionsRef.current.size})
+                </h4>
+                {Array.from(detailedPeerStats.values()).length === 0 ? (
+                  <p className="text-muted-foreground rounded border p-3">
+                    No active remote peer connections yet (waiting for another participant in class).
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {Array.from(detailedPeerStats.values()).map((st) => (
+                      <Card key={st.targetUserId} className="p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono font-semibold">Peer: {st.targetUserId.slice(0, 12)}...</span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="outline">conn: {st.connectionState}</Badge>
+                            <Badge variant="outline">ice: {st.iceConnectionState}</Badge>
+                            <Badge variant="outline">sig: {st.signalingState}</Badge>
+                            <Badge variant="secondary">pair: {st.selectedCandidateType}</Badge>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-6 px-2 text-[10px]"
+                              onClick={() => void handleReconnectPeer(st.targetUserId)}
+                            >
+                              <RefreshCw className="w-3 h-3 mr-1" /> Force ICE Restart
+                            </Button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-muted-foreground">
+                          <div>RTT: <strong className="text-foreground">{st.rttMs ?? "-"} ms</strong></div>
+                          <div>Jitter: <strong className="text-foreground">{st.jitterMs ?? "-"} ms</strong></div>
+                          <div>Packets Lost: <strong className="text-foreground">{st.packetsLost}</strong></div>
+                          <div>Out Bitrate: <strong className="text-foreground">{st.availableOutgoingBitrateKbps ?? "-"} kbps</strong></div>
+                          <div>Audio Pkts (Tx/Rx): <strong className="text-foreground">{st.audioPacketsSent}/{st.audioPacketsReceived}</strong></div>
+                          <div>Video Pkts (Tx/Rx): <strong className="text-foreground">{st.videoPacketsSent}/{st.videoPacketsReceived}</strong></div>
+                          <div>FPS / Enc / Dec / Drop: <strong className="text-foreground">{st.framesPerSecond ?? "-"}/{st.framesEncoded ?? "-"}/{st.framesDecoded ?? "-"}/{st.framesDropped ?? 0}</strong></div>
+                          <div>Remote Tracks (A/V): <strong className="text-foreground">{st.remoteAudioState} / {st.remoteVideoState}</strong></div>
+                        </div>
+                      </Card>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="font-bold uppercase tracking-wide text-[11px] text-muted-foreground">
+                  Recent WebRTC Lifecycle Events ({webrtcLogs.length})
+                </h4>
+                <div className="max-h-56 overflow-y-auto rounded border bg-muted/20 p-2 space-y-1 font-mono text-[10px]">
+                  {webrtcLogs.length === 0 ? (
+                    <span className="text-muted-foreground">No events captured yet.</span>
+                  ) : (
+                    webrtcLogs.map((ev) => (
+                      <div key={ev.id} className="flex flex-wrap gap-x-2 border-b border-border/30 py-1">
+                        <span className="text-muted-foreground">{ev.timestamp.slice(11, 19)}</span>
+                        <span className="font-bold text-primary">{ev.event}</span>
+                        {ev.peerId && <span>peer={ev.peerId.slice(0, 8)}</span>}
+                        {ev.connectionState && <span>conn={ev.connectionState}</span>}
+                        {ev.iceState && <span>ice={ev.iceState}</span>}
+                        {ev.signalingState && <span>sig={ev.signalingState}</span>}
+                        {ev.detail && <span className="text-muted-foreground">{ev.detail}</span>}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

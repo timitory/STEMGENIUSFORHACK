@@ -34,6 +34,55 @@ export interface ConnectionDiagnostics {
   hasTurn: boolean;
 }
 
+export interface DetailedPeerStats {
+  targetUserId: string;
+  connectionState: RTCPeerConnectionState;
+  iceConnectionState: RTCIceConnectionState;
+  signalingState: RTCSignalingState;
+  iceGatheringState: RTCIceGatheringState;
+  selectedCandidateType: CandidateType;
+  localCandidateType: CandidateType;
+  remoteCandidateType: CandidateType;
+  rttMs?: number;
+  audioPacketsSent: number;
+  audioPacketsReceived: number;
+  videoPacketsSent: number;
+  videoPacketsReceived: number;
+  packetsLost: number;
+  jitterMs?: number;
+  availableOutgoingBitrateKbps?: number;
+  framesPerSecond?: number;
+  framesEncoded?: number;
+  framesDecoded?: number;
+  framesDropped?: number;
+  localAudioState: string;
+  localVideoState: string;
+  remoteAudioState: string;
+  remoteVideoState: string;
+  hasMediaFlow: boolean;
+  sampledAt: string;
+}
+
+export interface WebRtcDiagnosticEvent {
+  id: string;
+  timestamp: string;
+  roomId: string;
+  participantId: string;
+  peerId?: string;
+  event: string;
+  connectionState?: string;
+  iceState?: string;
+  signalingState?: string;
+  detail?: string;
+}
+
+export interface PeerConnectionOptions {
+  preallocateAudioVideo?: boolean;
+  onIceStateChange?: (state: RTCIceConnectionState) => void;
+  onSignalingStateChange?: (state: RTCSignalingState) => void;
+  onNegotiationNeeded?: () => void;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // ICE Server config cache (per session, refreshed after TTL)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -122,7 +171,8 @@ export function createPeerConnection(
   onIceCandidate: (candidate: RTCIceCandidate) => void,
   onConnectionStateChange?: (state: RTCPeerConnectionState) => void,
   iceConfig?: IceServerConfig,
-  onDiagnostics?: (diag: ConnectionDiagnostics) => void
+  onDiagnostics?: (diag: ConnectionDiagnostics) => void,
+  options?: PeerConnectionOptions
 ): RTCPeerConnection {
   const rtcConfig: RTCConfiguration = {
     iceServers: iceConfig?.iceServers ?? FALLBACK_ICE_SERVERS,
@@ -141,9 +191,32 @@ export function createPeerConnection(
     });
   }
 
-  // ICE gathering timeout — resolve early if gathering stalls so the offer/answer
-  // is sent with whatever candidates have arrived so far (trickle ICE handles the rest)
+  // Pre-allocate sendrecv audio & video transceivers when requested so rooms where
+  // participants join muted/camera-off still negotiate full ICE + DTLS upfront
+  // and later mic/camera activation works instantaneously via replaceTrack().
+  if (options?.preallocateAudioVideo) {
+    const transceivers = pc.getTransceivers();
+    const hasAudio = transceivers.some(
+      (t) => t.sender.track?.kind === "audio" || t.receiver.track?.kind === "audio"
+    );
+    const hasVideo = transceivers.some(
+      (t) => t.sender.track?.kind === "video" || t.receiver.track?.kind === "video"
+    );
+    try {
+      if (!hasAudio) {
+        pc.addTransceiver("audio", { direction: "sendrecv" });
+      }
+      if (!hasVideo) {
+        pc.addTransceiver("video", { direction: "sendrecv" });
+      }
+    } catch (err) {
+      console.warn(`[WebRTC:${targetUserId}] Transceiver preallocation warning:`, err);
+    }
+  }
+
+  // Single unified icegatheringstatechange listener so waiting helper doesn't get overwritten
   let gatheringTimer: ReturnType<typeof setTimeout> | null = null;
+  let gatheringWaitResolver: (() => void) | null = null;
   const armGatheringTimeout = (resolve: () => void) => {
     gatheringTimer = setTimeout(() => {
       if (pc.iceGatheringState !== "complete") {
@@ -155,20 +228,14 @@ export function createPeerConnection(
     }, ICE_GATHERING_TIMEOUT_MS);
   };
 
-  // Expose a helper callers can await if they want to wait for gathering
-  (pc as any).__waitForGathering = () =>
+  (pc as unknown as { __waitForGathering?: () => Promise<void> }).__waitForGathering = () =>
     new Promise<void>((resolve) => {
       if (pc.iceGatheringState === "complete") {
         resolve();
         return;
       }
+      gatheringWaitResolver = resolve;
       armGatheringTimeout(resolve);
-      pc.onicegatheringstatechange = () => {
-        if (pc.iceGatheringState === "complete") {
-          if (gatheringTimer) clearTimeout(gatheringTimer);
-          resolve();
-        }
-      };
     });
 
   // Trickle ICE — send each candidate as it arrives
@@ -180,7 +247,6 @@ export function createPeerConnection(
       );
       onIceCandidate(event.candidate);
     } else {
-      // null candidate = gathering complete
       console.info(`[WebRTC:${targetUserId}] ICE gathering complete`);
     }
   };
@@ -189,25 +255,20 @@ export function createPeerConnection(
     console.debug(
       `[WebRTC:${targetUserId}] ICE gathering state: ${pc.iceGatheringState}`
     );
+    if (pc.iceGatheringState === "complete" && gatheringWaitResolver) {
+      if (gatheringTimer) clearTimeout(gatheringTimer);
+      const r = gatheringWaitResolver;
+      gatheringWaitResolver = null;
+      r();
+    }
   };
 
   pc.oniceconnectionstatechange = () => {
     const s = pc.iceConnectionState;
     console.info(`[WebRTC:${targetUserId}] ICE connection state: ${s}`);
-
-    if (s === "failed") {
-      console.warn(
-        `[WebRTC:${targetUserId}] ICE failed — attempting restartIce()`
-      );
-      try {
-        pc.restartIce();
-      } catch (e) {
-        console.warn("[WebRTC] restartIce() not supported or threw:", e);
-      }
-    }
+    options?.onIceStateChange?.(s);
 
     if (s === "connected" || s === "completed") {
-      // Log selected candidate pair type for diagnostics
       reportSelectedCandidatePair(pc, targetUserId, iceConfig?.hasTurn ?? false, onDiagnostics);
     }
   };
@@ -221,7 +282,6 @@ export function createPeerConnection(
     }
   };
 
-  // Incoming remote tracks
   pc.ontrack = (event) => {
     const stream = event.streams?.[0] ?? new MediaStream([event.track]);
     console.info(
@@ -234,7 +294,14 @@ export function createPeerConnection(
     console.debug(
       `[WebRTC:${targetUserId}] Signalling state: ${pc.signalingState}`
     );
+    options?.onSignalingStateChange?.(pc.signalingState);
   };
+
+  if (options?.onNegotiationNeeded) {
+    pc.onnegotiationneeded = () => {
+      options.onNegotiationNeeded?.();
+    };
+  }
 
   return pc;
 }
@@ -696,9 +763,14 @@ export async function syncPeerSendersAndRenegotiate(
       pc.getSenders().find((s) => s.track?.kind === kind);
 
     if (existingSender) {
-      await existingSender.replaceTrack(track).catch((err) => {
-        console.warn(`[WebRTC] replaceTrack(${kind}) failed:`, err);
-      });
+      try {
+        await existingSender.replaceTrack(track);
+      } catch (err) {
+        console.warn(`[WebRTC] replaceTrack(${kind}) failed; marking for renegotiation:`, err);
+        if (track && stream) {
+          needsRenegotiation = true;
+        }
+      }
       console.debug(`[WebRTC] replaceTrack(${kind})`, {
         hasTrack: Boolean(track),
         trackId: track?.id ?? null,
@@ -745,4 +817,148 @@ export async function syncPeerSendersAndRenegotiate(
     };
     pc.addEventListener("signalingstatechange", handleStateChange);
   }
+}
+
+/**
+ * Scales outbound video bitrate/framerate according to active mesh peer count
+ * so audio packets keep priority on mobile/variable bandwidth connections.
+ */
+export async function applyAdaptiveVideoBitrate(
+  pc: RTCPeerConnection,
+  peerCount: number,
+  isScreenShare = false
+): Promise<void> {
+  if (pc.connectionState === "closed") return;
+  const videoSender = pc
+    .getSenders()
+    .find((s) => s.track?.kind === "video");
+  if (!videoSender || typeof videoSender.getParameters !== "function") return;
+
+  try {
+    const params = videoSender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) {
+      params.encodings = [{}];
+    }
+
+    const maxBitrate = isScreenShare
+      ? peerCount <= 2
+        ? 1_200_000
+        : 650_000
+      : peerCount <= 1
+        ? 850_000
+        : peerCount <= 3
+          ? 450_000
+          : 240_000;
+
+    const maxFramerate = isScreenShare ? 15 : peerCount <= 2 ? 24 : peerCount <= 4 ? 18 : 15;
+
+    params.encodings = params.encodings.map((enc) => ({
+      ...enc,
+      maxBitrate,
+      maxFramerate,
+      networkPriority: "medium",
+    }));
+
+    await videoSender.setParameters(params);
+  } catch (err) {
+    console.debug("[WebRTC] Adaptive bitrate update skipped:", err);
+  }
+}
+
+/**
+ * Samples real-time inbound/outbound packet, jitter, RTT, and frame metrics via getStats().
+ */
+export async function collectDetailedPeerStats(
+  targetUserId: string,
+  pc: RTCPeerConnection,
+  localStream: MediaStream | null,
+  remoteStream: MediaStream | null
+): Promise<DetailedPeerStats> {
+  const describeTrack = (stream: MediaStream | null, kind: "audio" | "video"): string => {
+    const t = stream?.getTracks().find((tr) => tr.kind === kind);
+    if (!t) return "none";
+    return `${t.readyState}:${t.enabled ? "on" : "muted"}`;
+  };
+
+  const base: DetailedPeerStats = {
+    targetUserId,
+    connectionState: pc.connectionState,
+    iceConnectionState: pc.iceConnectionState,
+    signalingState: pc.signalingState,
+    iceGatheringState: pc.iceGatheringState,
+    selectedCandidateType: "unknown",
+    localCandidateType: "unknown",
+    remoteCandidateType: "unknown",
+    audioPacketsSent: 0,
+    audioPacketsReceived: 0,
+    videoPacketsSent: 0,
+    videoPacketsReceived: 0,
+    packetsLost: 0,
+    localAudioState: describeTrack(localStream, "audio"),
+    localVideoState: describeTrack(localStream, "video"),
+    remoteAudioState: describeTrack(remoteStream, "audio"),
+    remoteVideoState: describeTrack(remoteStream, "video"),
+    hasMediaFlow: false,
+    sampledAt: new Date().toISOString(),
+  };
+
+  if (pc.connectionState === "closed") return base;
+
+  try {
+    const stats = await pc.getStats();
+    stats.forEach((report) => {
+      if (report.type === "candidate-pair" && report.nominated) {
+        const local = stats.get(report.localCandidateId);
+        const remote = stats.get(report.remoteCandidateId);
+        if (local) base.localCandidateType = (local.candidateType ?? "unknown") as CandidateType;
+        if (remote) base.remoteCandidateType = (remote.candidateType ?? "unknown") as CandidateType;
+        base.selectedCandidateType =
+          base.localCandidateType === "relay" || base.remoteCandidateType === "relay"
+            ? "relay"
+            : base.localCandidateType === "srflx" || base.remoteCandidateType === "srflx"
+              ? "srflx"
+              : "host";
+        if (typeof report.currentRoundTripTime === "number") {
+          base.rttMs = Math.round(report.currentRoundTripTime * 1000);
+        }
+        if (typeof report.availableOutgoingBitrate === "number") {
+          base.availableOutgoingBitrateKbps = Math.round(report.availableOutgoingBitrate / 1000);
+        }
+      } else if (report.type === "outbound-rtp") {
+        if (report.kind === "audio") {
+          base.audioPacketsSent += Number(report.packetsSent || 0);
+        } else if (report.kind === "video") {
+          base.videoPacketsSent += Number(report.packetsSent || 0);
+          if (typeof report.framesEncoded === "number") base.framesEncoded = report.framesEncoded;
+          if (typeof report.framesPerSecond === "number") base.framesPerSecond = Math.round(report.framesPerSecond);
+        }
+      } else if (report.type === "inbound-rtp") {
+        base.packetsLost += Math.max(0, Number(report.packetsLost || 0));
+        if (report.kind === "audio") {
+          base.audioPacketsReceived += Number(report.packetsReceived || 0);
+          if (typeof report.jitter === "number") {
+            base.jitterMs = Math.round(report.jitter * 1000);
+          }
+        } else if (report.kind === "video") {
+          base.videoPacketsReceived += Number(report.packetsReceived || 0);
+          if (typeof report.framesDecoded === "number") base.framesDecoded = report.framesDecoded;
+          if (typeof report.framesDropped === "number") base.framesDropped = report.framesDropped;
+          if (typeof report.framesPerSecond === "number" && !base.framesPerSecond) {
+            base.framesPerSecond = Math.round(report.framesPerSecond);
+          }
+        }
+      }
+    });
+
+    base.hasMediaFlow =
+      base.audioPacketsSent +
+        base.audioPacketsReceived +
+        base.videoPacketsSent +
+        base.videoPacketsReceived >
+      0;
+  } catch (err) {
+    console.debug("[WebRTC] collectDetailedPeerStats warning:", err);
+  }
+
+  return base;
 }

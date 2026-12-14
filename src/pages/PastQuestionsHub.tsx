@@ -672,13 +672,27 @@ export default function PastQuestionsHub() {
                       </p>
                     </div>
                   </div>
-                  <Button
-                    onClick={handleStartSession}
-                    className="w-full sm:w-auto bg-primary hover:bg-primary/90 text-primary-foreground font-semibold gap-2 shadow-lg glow-primary px-6"
-                  >
-                    Start {selectedMode === "timed_exam" ? "CBT Examination" : "Practice Session"}
-                    <ArrowRight className="w-4 h-4" />
-                  </Button>
+                  <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        const params = new URLSearchParams();
+                        if (selectedSubject !== "all") params.set("subject", selectedSubject);
+                        if (selectedTopic !== "all") params.set("topic", selectedTopic);
+                        navigate(`/clinical-lab/steeplechase?${params.toString()}`);
+                      }}
+                      className="w-full sm:w-auto border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 text-xs font-semibold gap-1.5"
+                    >
+                      Practise in Steeplechase
+                    </Button>
+                    <Button
+                      onClick={handleStartSession}
+                      className="w-full sm:w-auto bg-primary hover:bg-primary/90 text-primary-foreground font-semibold gap-2 shadow-lg glow-primary px-6"
+                    >
+                      Start {selectedMode === "timed_exam" ? "CBT Examination" : "Practice Session"}
+                      <ArrowRight className="w-4 h-4" />
+                    </Button>
+                  </div>
                 </div>
               </div>
             </TabsContent>

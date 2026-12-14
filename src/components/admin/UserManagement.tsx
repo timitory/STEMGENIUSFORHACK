@@ -85,6 +85,29 @@ export function UserManagement({ profiles, onRefresh, onLogActivity }: UserManag
     }
   };
 
+  const handleToggleClinicalContributor = async (profile: any) => {
+    try {
+      const nextVal = !profile.clinical_contributor_enabled;
+      const { error } = await supabase
+        .from("profiles")
+        .update({ clinical_contributor_enabled: nextVal } as Record<string, unknown>)
+        .eq("id", profile.id);
+      if (error) throw error;
+      onLogActivity(
+        nextVal ? "Enabled Clinical Studio Contributor" : "Disabled Clinical Studio Contributor",
+        "user",
+        profile.id,
+        `${profile.name} (${nextVal ? "enabled" : "disabled"})`
+      );
+      toast.success(
+        `${profile.name} ${nextVal ? "granted" : "removed"} Clinical Lab Contributor Studio access`
+      );
+      onRefresh();
+    } catch {
+      toast.error("Failed to update contributor permission");
+    }
+  };
+
   const handleBulkDelete = async () => {
     if (selectedUsers.size === 0) return;
     try {
@@ -180,9 +203,16 @@ export function UserManagement({ profiles, onRefresh, onLogActivity }: UserManag
                   </div>
                 </TableCell>
                 <TableCell>
-                  {p.is_premium
-                    ? <Badge className="bg-accent/20 text-accent text-[10px] border-0">Premium</Badge>
-                    : <Badge variant="outline" className="text-[10px]">Free</Badge>}
+                  <div className="flex flex-wrap items-center gap-1">
+                    {p.is_premium
+                      ? <Badge className="bg-accent/20 text-accent text-[10px] border-0">Premium</Badge>
+                      : <Badge variant="outline" className="text-[10px]">Free</Badge>}
+                    {p.clinical_contributor_enabled && (
+                      <Badge className="bg-emerald-500/15 text-emerald-400 text-[10px] border-0">
+                        Clinical Contributor
+                      </Badge>
+                    )}
+                  </div>
                 </TableCell>
                 <TableCell className="text-muted-foreground text-sm">#{p.rank}</TableCell>
                 <TableCell className="text-muted-foreground text-sm">{p.followers_count || 0}</TableCell>
@@ -200,6 +230,10 @@ export function UserManagement({ profiles, onRefresh, onLogActivity }: UserManag
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => handleTogglePremium(p)}>
                         <Crown className="w-4 h-4 mr-2" /> {p.is_premium ? "Remove Premium" : "Upgrade to Premium"}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => handleToggleClinicalContributor(p)}>
+                        <Shield className="w-4 h-4 mr-2" />{" "}
+                        {p.clinical_contributor_enabled ? "Revoke Clinical Studio" : "Enable Clinical Studio"}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDeleteDialog(p)}>
