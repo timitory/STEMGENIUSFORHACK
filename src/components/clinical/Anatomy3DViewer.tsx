@@ -87,8 +87,8 @@ function buildStructureSpecFromNode(node: ZAnatomyMeshNode): AnatomyStructureSpe
     shape: "sphere",
     color: "#10b981",
     description: details.clinicalNote,
-    bloodSupply: details.bloodSupply || "Refer to systemic vascular arcade in Z-Anatomy Cardiovascular layer.",
-    innervation: details.innervation || "Refer to Z-Anatomy Nervous & Spinal Plexus layer.",
+    bloodSupply: details.bloodSupply || "Refer to systemic vascular arcade in Stemgenius-Anatomy Cardiovascular layer.",
+    innervation: details.innervation || "Refer to Stemgenius-Anatomy Nervous & Spinal Plexus layer.",
     attachmentsOrFunction: details.attachmentsOrRelations || `${node.displayName} (${node.regionTag})`,
     clinicalCorrelation: details.clinicalNote,
   };
@@ -639,7 +639,7 @@ export function Anatomy3DViewer({
         <div className="flex flex-wrap items-center gap-1 max-w-full sm:max-w-[68%]">
           <Badge className="bg-emerald-500/20 text-emerald-200 border-emerald-500/40 text-[10px] sm:text-[11px] gap-1 shrink-0">
             <Sparkles className="w-3 h-3" />
-            <span className="hidden xs:inline">Z-Anatomy</span> WebGL
+            <span className="hidden xs:inline">Stemgenius-Anatomy</span> WebGL
           </Badge>
           {!compact && (
             <div className="flex flex-wrap gap-0.5 sm:gap-1 rounded-lg bg-slate-950/80 p-0.5 sm:p-1 backdrop-blur border border-white/10">
@@ -734,7 +734,7 @@ export function Anatomy3DViewer({
             <Loader2 className="h-4 w-4 animate-spin text-emerald-400 shrink-0" />
             <div className="space-y-0.5">
               <div className="font-medium">
-                Loading Z-Anatomy 3D mesh ({Math.round((activeLoadingEntries[0][1] || 0) * 100)}%)
+                Loading Stemgenius-Anatomy 3D mesh ({Math.round((activeLoadingEntries[0][1] || 0) * 100)}%)
               </div>
               <div className="h-1.5 w-44 overflow-hidden rounded-full bg-slate-800">
                 <div
@@ -790,7 +790,7 @@ export function Anatomy3DViewer({
       {/* Licence & Attribution Pill */}
       <div className="pointer-events-none absolute bottom-3 right-3 z-10 rounded-md bg-slate-950/75 px-2 py-1 text-[10px] text-slate-400 border border-white/10">
         {allLoadedNodes.length > 0 ? `${allLoadedNodes.length} meshes · ` : ""}
-        Z-Anatomy (CC BY-SA 4.0) / BodyParts3D
+        Stemgenius-Anatomy (CC BY-SA 4.0) / BodyParts3D
       </div>
 
       {/* Live Three.js WebGL Canvas — lower DPR ceiling on low-memory mobile + explicit touchAction */}
