@@ -169,6 +169,7 @@ interface OptionalClassWhiteboardProps {
   onClearPage: (pageIndex: number) => void;
   onUpdateConfig: (patch: Partial<WhiteboardConfig>) => void;
   onCloseView: () => void;
+  onCanvasReady?: (canvas: HTMLCanvasElement | null) => void;
 }
 
 export function OptionalClassWhiteboard({
@@ -183,6 +184,7 @@ export function OptionalClassWhiteboard({
   onClearPage,
   onUpdateConfig,
   onCloseView,
+  onCanvasReady,
 }: OptionalClassWhiteboardProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [tool, setTool] = useState<WhiteboardTool>("pen");
@@ -246,6 +248,20 @@ export function OptionalClassWhiteboard({
   useEffect(() => {
     renderBoard();
   }, [renderBoard]);
+
+  // Expose live canvas element for composite class recording and keep a gentle repaint heartbeat
+  // so MediaRecorder continues emitting video frames even between strokes.
+  useEffect(() => {
+    const el = canvasRef.current;
+    onCanvasReady?.(el);
+    const heartbeat = window.setInterval(() => {
+      renderBoard();
+    }, 500);
+    return () => {
+      window.clearInterval(heartbeat);
+      onCanvasReady?.(null);
+    };
+  }, [onCanvasReady, renderBoard]);
 
   const toLogicalPoint = (clientX: number, clientY: number): WhiteboardPoint | null => {
     const canvas = canvasRef.current;

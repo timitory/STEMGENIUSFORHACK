@@ -292,14 +292,18 @@ export async function submitClassQuestion(
  */
 export async function toggleRaiseHand(classId: string, userId: string, currentlyRaised: boolean) {
   if (currentlyRaised) {
-    await supabase
+    const { error } = await supabase
       .from("class_hand_raises")
       .delete()
       .eq("class_id", classId)
       .eq("user_id", userId);
+    if (error) {
+      console.error("Error lowering hand:", error);
+      throw error;
+    }
     return false;
   } else {
-    await supabase.from("class_hand_raises").upsert(
+    const { error } = await supabase.from("class_hand_raises").upsert(
       {
         class_id: classId,
         user_id: userId,
@@ -307,6 +311,10 @@ export async function toggleRaiseHand(classId: string, userId: string, currently
       },
       { onConflict: "class_id,user_id" }
     );
+    if (error) {
+      console.error("Error raising hand:", error);
+      throw error;
+    }
     return true;
   }
 }

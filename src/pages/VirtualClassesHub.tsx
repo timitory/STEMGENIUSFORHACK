@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { 
   Video, Calendar, PlayCircle, Users, Clock, ShieldCheck, 
   Sparkles, CheckCircle2, Plus, ArrowRight, BookOpen, Radio, Loader2,
-  Lock, KeyRound, Bell, Zap
+  Lock, KeyRound, Bell, Zap, Copy, Check, Globe, EyeOff
 } from "lucide-react";
 import { toast } from "sonner";
 import { 
@@ -63,10 +63,13 @@ export default function VirtualClassesHub() {
   const [, setClockTick] = useState(0);
   const [newCapacity, setNewCapacity] = useState(1000);
   const [newMeetingFormat, setNewMeetingFormat] = useState<"webinar" | "interactive_meeting">("webinar");
+  const [newListInLiveTab, setNewListInLiveTab] = useState(true);
   const [newPasscode, setNewPasscode] = useState("");
   const [newAnnouncements, setNewAnnouncements] = useState("");
   const [newPreJoinQuestion, setNewPreJoinQuestion] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [createdClassShareModal, setCreatedClassShareModal] = useState<VirtualClass | null>(null);
+  const [shareLinkCopied, setShareLinkCopied] = useState(false);
 
   // Immediate Pre-Join Registration Modal states
   const [regModalOpen, setRegModalOpen] = useState(false);
@@ -335,7 +338,7 @@ export default function VirtualClassesHub() {
         scheduledStart: startDateTime.toISOString(),
         durationMinutes: newDuration,
         maxCapacity: newCapacity,
-        accessType: "public",
+        accessType: newListInLiveTab ? "public" : "private",
         passcode: newPasscode.trim() || undefined,
         meetingFormat: newMeetingFormat,
         isRecordingEnabled: true,
@@ -358,15 +361,20 @@ export default function VirtualClassesHub() {
 
       setCreateModalOpen(false);
       setNewPasscode("");
-      if (isInstant && created?.room_id) {
-        toast.success("Instant virtual class launched! Entering room now...");
-        navigate(`/virtual-classes/room/${created.room_id}`);
-        return;
-      }
+      setNewListInLiveTab(true);
 
-      toast.success("Virtual class scheduled! Participants can enter 5 minutes before start.");
       const updated = await fetchVirtualClasses(user.id);
       setClasses(updated);
+
+      if (created?.room_id) {
+        setShareLinkCopied(false);
+        setCreatedClassShareModal(created);
+        toast.success(
+          isInstant
+            ? "Instant meeting created! Copy your share link or enter the live call."
+            : "Meeting scheduled! Share your invite link below."
+        );
+      }
     } catch (err: any) {
       toast.error(err.message || "Failed to schedule class");
     } finally {
@@ -449,8 +457,26 @@ export default function VirtualClassesHub() {
     );
   }
 
-  const upcomingClasses = classes.filter((c) => c.status === "scheduled" || c.status === "live");
-  const myRegisteredClasses = classes.filter((c) => c.is_registered);
+  const handleCopyShareLink = async (cls: VirtualClass) => {
+    const shareUrl = `${window.location.origin}/virtual-classes/room/${cls.room_id}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareLinkCopied(true);
+      toast.success("Meeting link copied to clipboard!");
+      setTimeout(() => setShareLinkCopied(false), 2500);
+    } catch {
+      toast.info(`Share link: ${shareUrl}`);
+    }
+  };
+
+  const upcomingClasses = classes.filter(
+    (c) => (c.status === "scheduled" || c.status === "live") && c.access_type !== "private"
+  );
+  const myRegisteredClasses = classes.filter(
+    (c) =>
+      c.is_registered ||
+      (user && (c.host_id === user.id || c.co_host_ids?.includes(user.id)))
+  );
   const reminderClasses = upcomingClasses.filter((cls) => {
     const isHost = Boolean(user && (cls.host_id === user.id || cls.co_host_ids?.includes(user.id)));
     if (!cls.is_registered && !isHost && cls.status !== "live") return false;
@@ -822,7 +848,14 @@ export default function VirtualClassesHub() {
                     return (
                       <Card key={cls.id} className="p-4 glass-card border-border/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                         <div className="space-y-1">
-                          <h4 className="font-bold text-sm text-foreground">{cls.title}</h4>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <h4 className="font-bold text-sm text-foreground">{cls.title}</h4>
+                            {cls.access_type === "private" && (
+                              <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-400">
+                                Invite Link Only
+                              </Badge>
+                            )}
+                          </div>
                           <p className="text-xs text-muted-foreground">
                             {cls.subject} • {cls.is_instant ? "Instant Live Class" : new Date(cls.scheduled_start).toLocaleString()}
                           </p>
@@ -832,14 +865,26 @@ export default function VirtualClassesHub() {
                             </p>
                           )}
                         </div>
-                        <Button
-                          size="sm"
-                          variant={!isHost && access.reason === "too_early" ? "outline" : "default"}
-                          onClick={() => handleJoinClass(cls)}
-                          className={!isHost && access.reason === "too_early" ? "border-amber-500/40 text-amber-400 text-xs" : "bg-primary hover:bg-primary/90 text-primary-foreground text-xs"}
-                        >
-                          {!isHost && access.reason === "too_early" ? "Set Reminder" : "Enter Room"}
-                        </Button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void handleCopyShareLink(cls)}
+                            className="h-8 text-xs gap-1 border-border/60"
+                            title="Copy invite link"
+                          >
+                            <Copy className="w-3 h-3" />
+                            Copy Link
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant={!isHost && access.reason === "too_early" ? "outline" : "default"}
+                            onClick={() => handleJoinClass(cls)}
+                            className={!isHost && access.reason === "too_early" ? "border-amber-500/40 text-amber-400 text-xs" : "bg-primary hover:bg-primary/90 text-primary-foreground text-xs"}
+                          >
+                            {!isHost && access.reason === "too_early" ? "Set Reminder" : "Enter Room"}
+                          </Button>
+                        </div>
                       </Card>
                     );
                   })}
@@ -1044,6 +1089,39 @@ export default function VirtualClassesHub() {
             </div>
 
             <div>
+              <label className="text-xs text-muted-foreground font-semibold block mb-1.5">
+                Directory Visibility (Live &amp; Upcoming Tab)
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={newListInLiveTab ? "default" : "outline"}
+                  onClick={() => setNewListInLiveTab(true)}
+                  className="text-xs h-9 gap-1.5"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  Include in Live &amp; Upcoming
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={!newListInLiveTab ? "default" : "outline"}
+                  onClick={() => setNewListInLiveTab(false)}
+                  className="text-xs h-9 gap-1.5"
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                  Invite Link Only (Unlisted)
+                </Button>
+              </div>
+              <p className="text-[10px] text-muted-foreground mt-1">
+                {newListInLiveTab
+                  ? "Publicly visible in the Live & Upcoming Classes tab so students can browse and register."
+                  : "Hidden from the Live & Upcoming tab — only people with your generated share link can join."}
+              </p>
+            </div>
+
+            <div>
               <label className="text-xs text-muted-foreground font-semibold block mb-1">
                 Announcements / Preparation Instructions for Students
               </label>
@@ -1076,6 +1154,107 @@ export default function VirtualClassesHub() {
         </DialogContent>
       </Dialog>
 
+
+      {/* MEETING CREATED & GENERATED SHARE LINK MODAL */}
+      <Dialog
+        open={Boolean(createdClassShareModal)}
+        onOpenChange={(open) => {
+          if (!open) setCreatedClassShareModal(null);
+        }}
+      >
+        <DialogContent className="glass-card border-border/80 max-w-md space-y-4">
+          <DialogHeader>
+            <div className="w-12 h-12 rounded-full bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 mx-auto mb-1">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <DialogTitle className="text-base font-bold text-center text-foreground">
+              {createdClassShareModal?.is_instant
+                ? "Live Meeting Ready!"
+                : "Meeting Scheduled & Ready to Share!"}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-center text-muted-foreground">
+              <strong className="text-foreground">{createdClassShareModal?.title}</strong> •{" "}
+              {createdClassShareModal?.access_type === "private"
+                ? "Unlisted (Invite Link Only)"
+                : "Listed in Live & Upcoming"}
+            </DialogDescription>
+          </DialogHeader>
+
+          {createdClassShareModal && (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-muted-foreground block">
+                  Shareable Meeting Link
+                </label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    readOnly
+                    value={`${window.location.origin}/virtual-classes/room/${createdClassShareModal.room_id}`}
+                    onClick={(e) => e.currentTarget.select()}
+                    className="bg-secondary/50 text-xs font-mono h-9"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void handleCopyShareLink(createdClassShareModal)}
+                    className="h-9 px-3 text-xs gap-1.5 shrink-0"
+                  >
+                    {shareLinkCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-300" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </div>
+
+              {createdClassShareModal.passcode && (
+                <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs flex items-center justify-between">
+                  <span className="text-amber-300 font-medium flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" /> Passcode:
+                  </span>
+                  <span className="font-mono font-bold text-foreground">
+                    {createdClassShareModal.passcode}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setCreatedClassShareModal(null)}
+              className="text-xs"
+            >
+              Done
+            </Button>
+            {createdClassShareModal && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  const target = createdClassShareModal;
+                  setCreatedClassShareModal(null);
+                  navigate(`/virtual-classes/room/${target.room_id}`);
+                }}
+                className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold gap-1.5"
+              >
+                <Video className="w-3.5 h-3.5" />
+                {createdClassShareModal.is_instant ? "Enter Live Call Now" : "Go to Room"}
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* ── PRE-JOIN REGISTRATION INTAKE MODAL ───────────────────────── */}
       <Dialog open={regModalOpen} onOpenChange={setRegModalOpen}>
