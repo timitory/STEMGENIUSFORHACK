@@ -95,6 +95,7 @@ export const LiveQuizHub: React.FC = () => {
         accessType: "public",
         meetingFormat: "webinar",
         isRecordingEnabled: true,
+        isInstant: true,
         hostAnnouncements: `Welcome to ${username}'s live study meeting! Turn on your mic or raise hand to speak.`,
       });
 

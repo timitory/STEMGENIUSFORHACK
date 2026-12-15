@@ -50,3 +50,9 @@ verify_jwt = false
 
 [functions.check-premium]
 verify_jwt = false
+
+[functions.clinical-ai-patient]
+verify_jwt = false
+
+[functions.clinical-ai-examiner]
+verify_jwt = false

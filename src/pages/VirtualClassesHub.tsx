@@ -24,6 +24,7 @@ import {
 } from "@/lib/virtualClassService";
 import {
   syncServerTimeOffset,
+  getSyncedNowMs,
   evaluateJoinAccess,
   formatCountdownDuration,
   sendSessionReminderNotification,
@@ -310,7 +311,7 @@ export default function VirtualClassesHub() {
     }
 
     const isInstant = newStartMode === "instant";
-    let startDateTime = new Date();
+    let startDateTime = new Date(getSyncedNowMs(serverOffsetMs));
     if (!isInstant) {
       if (!newDate || !newTime) {
         toast.error("Please pick a scheduled date and start time");
