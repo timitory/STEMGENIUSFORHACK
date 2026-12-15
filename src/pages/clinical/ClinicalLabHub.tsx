@@ -104,12 +104,12 @@ export default function ClinicalLabHub() {
   }
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
+    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
       <Header profile={profile} />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-8 space-y-5 sm:space-y-6">
         {/* Top Hero */}
-        <div className="relative overflow-hidden rounded-2xl border border-primary/25 bg-gradient-to-br from-primary/15 via-card to-emerald-500/10 p-6 sm:p-8">
+        <div className="relative overflow-hidden rounded-2xl border border-primary/25 bg-gradient-to-br from-primary/15 via-card to-emerald-500/10 p-4 sm:p-8">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div className="space-y-3 max-w-2xl">
               <div className="flex flex-wrap items-center gap-2">
@@ -161,7 +161,7 @@ export default function ClinicalLabHub() {
             </div>
 
             {/* Quick KPIs */}
-            <div className="grid grid-cols-2 gap-3 min-w-[240px]">
+            <div className="grid grid-cols-2 gap-3 w-full lg:w-auto lg:min-w-[240px]">
               <div className="rounded-xl glass-card p-3.5">
                 <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Practical Attempts</p>
                 <p className="text-2xl font-extrabold text-foreground mt-1">{stats.total_attempts}</p>

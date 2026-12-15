@@ -280,7 +280,7 @@ export default function MockExamCentre() {
     const station = bundle.stations[currentIdx];
     const isLast = currentIdx >= bundle.stations.length - 1;
     return (
-      <div className="min-h-screen bg-background flex flex-col">
+      <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
         <ClinicalTimerHeader
           title={bundle.attempt.title}
           mode={bundle.attempt.mode}
@@ -293,7 +293,7 @@ export default function MockExamCentre() {
           onExit={() => navigate("/clinical-lab")}
           onFinishExam={() => void handleNextOrSubmit(null)}
         />
-        <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
+        <main className="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-5">
           <Card className="p-5 sm:p-6 space-y-4">
             <Badge variant="outline">{station.subject} • {station.station_type}</Badge>
             <h2 className="text-lg font-bold text-foreground">{station.title}</h2>
@@ -327,7 +327,7 @@ export default function MockExamCentre() {
   return (
     <div className="min-h-screen bg-background flex flex-col">
       <Header profile={profile} />
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-8 space-y-5 sm:space-y-6">
         <div className="space-y-1">
           <Button variant="ghost" size="sm" onClick={() => navigate("/clinical-lab")} className="h-7 px-2 text-xs text-muted-foreground">
             <ArrowLeft className="h-3.5 w-3.5 mr-1" /> Back to Clinical Lab

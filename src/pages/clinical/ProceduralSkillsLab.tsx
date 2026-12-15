@@ -160,15 +160,15 @@ export default function ProceduralSkillsLab() {
   }
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
+    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
       <Header profile={profile} />
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-8 space-y-5 sm:space-y-6">
         <div className="space-y-1">
           <Button variant="ghost" size="sm" onClick={() => navigate("/clinical-lab")} className="h-7 px-2 text-xs text-muted-foreground">
             <ArrowLeft className="h-3.5 w-3.5 mr-1" /> Back to Clinical Lab
           </Button>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground flex items-center gap-2.5">
-            <ClipboardCheck className="h-7 w-7 text-lime-400" />
+          <h1 className="text-xl sm:text-3xl font-extrabold text-foreground flex items-center gap-2">
+            <ClipboardCheck className="h-6 w-6 sm:h-7 sm:w-7 text-lime-400 shrink-0" />
             Procedural Skills Lab
           </h1>
           <p className="text-xs sm:text-sm text-muted-foreground">
@@ -178,9 +178,28 @@ export default function ProceduralSkillsLab() {
 
         <ClinicalDisclaimerBanner />
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left: 12 Procedures List */}
-          <div className="lg:col-span-4 space-y-2 max-h-[760px] overflow-y-auto pr-1">
+        {/* Mobile Procedure Dropdown so users reach instructions without scrolling past 12 cards */}
+        <div className="lg:hidden space-y-1.5">
+          <Label className="text-xs">Select Clinical Procedure ({PROCEDURAL_SKILLS_CATALOG.length})</Label>
+          <select
+            value={selectedSkill.key}
+            onChange={(e) => {
+              const found = PROCEDURAL_SKILLS_CATALOG.find((s) => s.key === e.target.value);
+              if (found) handleSelectSkill(found);
+            }}
+            className="w-full h-10 rounded-md border border-input bg-background px-3 text-xs font-medium text-foreground"
+          >
+            {PROCEDURAL_SKILLS_CATALOG.map((skill) => (
+              <option key={skill.key} value={skill.key}>
+                {skill.title} ({skill.difficulty} • {skill.steps.length} steps)
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
+          {/* Left: 12 Procedures List (Desktop) */}
+          <div className="hidden lg:block lg:col-span-4 space-y-2 max-h-[760px] overflow-y-auto pr-1">
             {PROCEDURAL_SKILLS_CATALOG.map((skill) => {
               const active = selectedSkill.key === skill.key;
               return (

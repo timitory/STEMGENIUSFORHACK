@@ -11,6 +11,7 @@ import {
   Focus,
   Layers,
   Loader2,
+  Maximize2,
   RotateCcw,
   Sparkles,
   AlertTriangle,
@@ -132,6 +133,10 @@ function CameraController({ focusBox, orientation, orientationTrigger }: CameraR
       panSpeed={0.8}
       minDistance={0.12}
       maxDistance={8}
+      touches={{
+        ONE: THREE.TOUCH.ROTATE,
+        TWO: THREE.TOUCH.DOLLY_PAN,
+      }}
     />
   );
 }
@@ -596,89 +601,130 @@ export function Anatomy3DViewer({
     setInternalOrientationTrigger((t) => t + 1);
   };
 
+  const containerBoxRef = useRef<HTMLDivElement>(null);
+  const [isMobileFullscreen, setIsMobileFullscreen] = useState(false);
+
+  const toggleViewerFullscreen = () => {
+    const el = containerBoxRef.current;
+    if (!document.fullscreenElement && el?.requestFullscreen) {
+      el.requestFullscreen().catch(() => setIsMobileFullscreen((v) => !v));
+    } else if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => setIsMobileFullscreen(false));
+    } else {
+      setIsMobileFullscreen((v) => !v);
+    }
+  };
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) setIsMobileFullscreen(false);
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
   return (
     <div
-      className={`relative w-full overflow-hidden rounded-xl border border-border bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 ${
-        compact ? "h-[360px]" : "h-[460px] md:h-[580px]"
+      ref={containerBoxRef}
+      className={`relative w-full overflow-hidden border border-border bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 ${
+        isMobileFullscreen
+          ? "fixed inset-0 z-50 h-dvh w-screen rounded-none"
+          : compact
+          ? "h-[340px] sm:h-[360px] rounded-xl"
+          : "h-[380px] sm:h-[460px] md:h-[580px] rounded-xl"
       }`}
     >
-      {/* Top Left Status & Orientation Controls */}
-      <div className="pointer-events-auto absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5 max-w-[78%]">
-        <Badge className="bg-emerald-500/20 text-emerald-200 border-emerald-500/40 text-[11px] gap-1">
-          <Sparkles className="w-3 h-3" />
-          Z-Anatomy WebGL
-        </Badge>
-        {!compact && (
-          <div className="flex flex-wrap gap-1 rounded-lg bg-slate-950/75 p-1 backdrop-blur border border-white/10">
-            {(["anterior", "posterior", "left", "right", "superior"] as AnatomicalOrientation[]).map((dir) => (
-              <button
-                key={dir}
-                type="button"
-                onClick={() => {
-                  setInternalOrientation(dir);
-                  setInternalOrientationTrigger((t) => t + 1);
-                }}
-                className={`px-2 py-0.5 text-[11px] rounded capitalize transition ${
-                  orientation === dir
-                    ? "bg-primary text-primary-foreground font-medium"
-                    : "text-slate-300 hover:bg-white/10"
-                }`}
+      {/* Top Bar: Non-overlapping responsive controls on 320px+ screens */}
+      <div className="pointer-events-auto absolute inset-x-2 sm:inset-x-3 top-2 sm:top-3 z-10 flex flex-wrap items-start justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1 max-w-full sm:max-w-[68%]">
+          <Badge className="bg-emerald-500/20 text-emerald-200 border-emerald-500/40 text-[10px] sm:text-[11px] gap-1 shrink-0">
+            <Sparkles className="w-3 h-3" />
+            <span className="hidden xs:inline">Z-Anatomy</span> WebGL
+          </Badge>
+          {!compact && (
+            <div className="flex flex-wrap gap-0.5 sm:gap-1 rounded-lg bg-slate-950/80 p-0.5 sm:p-1 backdrop-blur border border-white/10">
+              {(["anterior", "posterior", "left", "right", "superior"] as AnatomicalOrientation[]).map((dir) => (
+                <button
+                  key={dir}
+                  type="button"
+                  onClick={() => {
+                    setInternalOrientation(dir);
+                    setInternalOrientationTrigger((t) => t + 1);
+                  }}
+                  className={`px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] rounded capitalize transition ${
+                    orientation === dir
+                      ? "bg-primary text-primary-foreground font-medium"
+                      : "text-slate-300 hover:bg-white/10"
+                  }`}
+                >
+                  {dir}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Top Right Quick Toolbar */}
+        <div className="flex flex-wrap items-center justify-end gap-1 ml-auto">
+          <Button
+            size="sm"
+            variant={xrayMode ? "default" : "secondary"}
+            className="h-7 px-2 text-xs gap-1"
+            onClick={() => setInternalXrayMode((v) => !v)}
+            title="Toggle X-Ray Ghost Transparency"
+          >
+            <Scan className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">X-Ray</span>
+          </Button>
+
+          {!examMode && selectedNode && (
+            <>
+              <Button
+                size="sm"
+                variant={isolatedUid === selectedNode.uid ? "default" : "secondary"}
+                className="h-7 px-2 text-xs gap-1"
+                onClick={handleIsolateSelected}
+                title={isolatedUid === selectedNode.uid ? "Unisolate structure" : "Isolate structure"}
               >
-                {dir}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+                <Focus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {isolatedUid === selectedNode.uid ? "Unisolate" : "Isolate"}
+                </span>
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="h-7 px-2 text-xs gap-1"
+                onClick={handleHideSelected}
+                title="Hide selected structure"
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Hide</span>
+              </Button>
+            </>
+          )}
 
-      {/* Top Right Quick Toolbar */}
-      <div className="pointer-events-auto absolute right-3 top-3 z-10 flex flex-wrap items-center justify-end gap-1.5">
-        <Button
-          size="sm"
-          variant={xrayMode ? "default" : "secondary"}
-          className="h-7 px-2 text-xs gap-1"
-          onClick={() => setInternalXrayMode((v) => !v)}
-          title="Toggle X-Ray Ghost Transparency"
-        >
-          <Scan className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">X-Ray</span>
-        </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="h-7 px-2 text-xs gap-1"
+            onClick={handleRestoreAll}
+            title="Restore layers, hidden structures and camera"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Reset</span>
+          </Button>
 
-        {!examMode && selectedNode && (
-          <>
-            <Button
-              size="sm"
-              variant={isolatedUid === selectedNode.uid ? "default" : "secondary"}
-              className="h-7 px-2 text-xs gap-1"
-              onClick={handleIsolateSelected}
-            >
-              <Focus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
-                {isolatedUid === selectedNode.uid ? "Unisolate" : "Isolate"}
-              </span>
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="h-7 px-2 text-xs gap-1"
-              onClick={handleHideSelected}
-            >
-              <EyeOff className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Hide</span>
-            </Button>
-          </>
-        )}
-
-        <Button
-          size="sm"
-          variant="secondary"
-          className="h-7 px-2 text-xs gap-1"
-          onClick={handleRestoreAll}
-          title="Restore layers, hidden structures and camera"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Reset</span>
-        </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="h-7 px-2 text-xs gap-1"
+            onClick={toggleViewerFullscreen}
+            title={isMobileFullscreen ? "Exit fullscreen" : "Fullscreen 3D exploration"}
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </Button>
+        </div>
       </div>
 
       {/* Download / Mesh Hydration Progress Overlay */}
@@ -747,8 +793,12 @@ export function Anatomy3DViewer({
         Z-Anatomy (CC BY-SA 4.0) / BodyParts3D
       </div>
 
-      {/* Live Three.js WebGL Canvas */}
-      <Canvas camera={{ position: [0, 1.1, 1.4], fov: 42, near: 0.02, far: 50 }} dpr={[1, 2]}>
+      {/* Live Three.js WebGL Canvas — lower DPR ceiling on low-memory mobile + explicit touchAction */}
+      <Canvas
+        camera={{ position: [0, 1.1, 1.4], fov: 42, near: 0.02, far: 50 }}
+        dpr={[1, 1.75]}
+        style={{ touchAction: "none" }}
+      >
         <ZAnatomySceneContent
           layers={loadedLayers}
           selectedUid={spotterMatch?.uid || selectedUid}

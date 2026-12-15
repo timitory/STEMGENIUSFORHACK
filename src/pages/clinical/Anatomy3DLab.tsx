@@ -50,6 +50,8 @@ import {
   Bone,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Eye,
   EyeOff,
@@ -92,6 +94,7 @@ export default function Anatomy3DLab() {
   const [orientation, setOrientation] = useState<AnatomicalOrientation>("anterior");
   const [orientationTrigger, setOrientationTrigger] = useState(0);
   const [structureSearch, setStructureSearch] = useState("");
+  const [mobileLayersOpen, setMobileLayersOpen] = useState(false);
 
   // Part 2 Real Photographs / Histology / Radiology state
   const [imageAssets, setImageAssets] = useState<ClinicalImageAsset[]>([]);
@@ -436,11 +439,11 @@ export default function Anatomy3DLab() {
   }
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
+    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
       <Header profile={profile} />
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <Button
               variant="ghost"
               size="sm"
@@ -449,15 +452,15 @@ export default function Anatomy3DLab() {
             >
               <ArrowLeft className="h-3.5 w-3.5 mr-1" /> Back to Clinical Lab
             </Button>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground flex items-center gap-2.5">
-              <Bone className="h-7 w-7 text-rose-400" />
-              Z-Anatomy 3D Dissection &amp; Real Specimen Lab
+            <h1 className="text-xl sm:text-3xl font-extrabold text-foreground flex items-center gap-2">
+              <Bone className="h-6 w-6 sm:h-7 sm:w-7 text-rose-400 shrink-0" />
+              <span className="leading-tight">Z-Anatomy 3D Dissection &amp; Real Specimen Lab</span>
             </h1>
             <p className="text-xs sm:text-sm text-muted-foreground">
               Explore real Z-Anatomy GLB human anatomical layers alongside linked cadaveric/gross photos, histology micrographs, and radiology scans.
             </p>
           </div>
-          <Button onClick={() => setUploadDialogOpen(true)} className="gap-1.5">
+          <Button onClick={() => setUploadDialogOpen(true)} size="sm" className="gap-1.5 w-full sm:w-auto">
             <ImagePlus className="h-4 w-4" />
             Upload &amp; Annotate Study Image
           </Button>
@@ -465,8 +468,22 @@ export default function Anatomy3DLab() {
 
         <ClinicalDisclaimerBanner compact />
 
-        {/* Regional & Systemic Atlas Selector */}
-        <div className="flex flex-wrap gap-1.5">
+        {/* Regional & Systemic Atlas Selector (dropdown on mobile, quick pills on sm+) */}
+        <div className="sm:hidden">
+          <select
+            aria-label="Select anatomical region or system"
+            value={selectedPresetKey}
+            onChange={(e) => handlePresetChange(e.target.value)}
+            className="w-full h-9 rounded-md border border-input bg-background px-3 text-xs font-medium text-foreground"
+          >
+            {Object.values(ANATOMICAL_ATLAS_PRESETS).map((p) => (
+              <option key={p.key} value={p.key}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="hidden sm:flex flex-wrap gap-1.5">
           {Object.values(ANATOMICAL_ATLAS_PRESETS).map((p) => (
             <Button
               key={p.key}
@@ -495,9 +512,62 @@ export default function Anatomy3DLab() {
 
           {/* TAB 1: Z-ANATOMY 3D EXPLORER + STRUCTURE HIERARCHY + INFO PANEL */}
           <TabsContent value="explore" className="space-y-4">
+            {/* Mobile Collapsible Layers & Structure Controls Toggle */}
+            <div className="flex flex-col sm:flex-row gap-2 lg:hidden">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setMobileLayersOpen((v) => !v)}
+                className="justify-between text-xs h-9"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-emerald-500" />
+                  Layers, Dissection &amp; Structure Hierarchy ({filteredStructures.length})
+                </span>
+                {mobileLayersOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </Button>
+              {loadedNodes.length > 0 && (
+                <select
+                  aria-label="Jump to anatomical structure"
+                  value={selectedStructure?.id || ""}
+                  onChange={(e) => {
+                    const node = loadedNodes.find((n) => n.uid === e.target.value);
+                    if (!node) return;
+                    setSelectedStructure({
+                      id: node.uid,
+                      name: node.displayName,
+                      layer: "organs",
+                      position: node.center,
+                      scale: [1, 1, 1],
+                      shape: "sphere",
+                      color: "#10b981",
+                      description: `${node.displayName} (${node.regionTag})`,
+                      bloodSupply: "Select Cardiovascular layer for vascular relations.",
+                      innervation: "Select Nervous layer for nerve trunks.",
+                      attachmentsOrFunction: node.layerName,
+                      clinicalCorrelation: `Inspect spatial relationship in ${node.regionTag}.`,
+                    });
+                  }}
+                  className="h-9 rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                >
+                  <option value="">Select Structure ({loadedNodes.length})...</option>
+                  {loadedNodes.slice(0, 150).map((n) => (
+                    <option key={n.uid} value={n.uid}>
+                      {n.displayName} ({n.layerName})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              {/* Left Dissection & Searchable Hierarchy Sidebar */}
-              <Card className="lg:col-span-3 p-3.5 space-y-4 max-h-[620px] flex flex-col">
+              {/* Left Dissection & Searchable Hierarchy Sidebar (collapsible on mobile, always shown on desktop) */}
+              <Card
+                className={`lg:col-span-3 p-3.5 space-y-4 max-h-[540px] lg:max-h-[620px] flex-col order-2 lg:order-1 ${
+                  mobileLayersOpen ? "flex" : "hidden lg:flex"
+                }`}
+              >
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wide flex items-center gap-1.5">
@@ -647,8 +717,8 @@ export default function Anatomy3DLab() {
                 </div>
               </Card>
 
-              {/* Central Large Interactive 3D Viewport */}
-              <div className="lg:col-span-6 space-y-3">
+              {/* Central Large Interactive 3D Viewport (appears first on mobile screens) */}
+              <div className="lg:col-span-6 space-y-3 order-1 lg:order-2">
                 <Anatomy3DViewer
                   modelKey={selectedPresetKey}
                   activeAssetKeys={activeAssetKeys}
@@ -767,7 +837,7 @@ export default function Anatomy3DLab() {
               </div>
 
               {/* Right Structure Information & Attribution Inspector */}
-              <Card className="lg:col-span-3 p-4 space-y-4 h-fit">
+              <Card className="lg:col-span-3 p-4 space-y-4 h-fit order-3">
                 <div>
                   <Badge variant="outline" className="text-[10px] mb-1.5">
                     {selectedStructure ? selectedStructure.layer.toUpperCase() : currentPreset.linkedTopic}

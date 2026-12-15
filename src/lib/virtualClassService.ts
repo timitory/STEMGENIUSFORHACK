@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { syncServerTimeOffset, getSyncedNowMs } from "@/lib/classroomTiming";
 import {
   VirtualClass,
   ClassRegistration,
@@ -129,7 +130,20 @@ export async function createVirtualClass(
     .slice(0, 30);
   const roomId = `${cleanTitle}-${Math.random().toString(36).substring(2, 7)}`;
 
-  const startMs = new Date(data.scheduledStart).getTime();
+  const serverOffsetMs = await syncServerTimeOffset(true);
+  const clientStartMs = new Date(data.scheduledStart).getTime();
+  const isImmediateStart =
+    Boolean(data.isInstant) ||
+    Number.isNaN(clientStartMs) ||
+    Math.abs(clientStartMs - Date.now()) < 120_000;
+  // Anchor meeting timestamps to authoritative server time so skewed client PC clocks
+  // (e.g. AM/PM or timezone drift) never store scheduled_end <= server now().
+  const startMs = isImmediateStart
+    ? getSyncedNowMs(serverOffsetMs)
+    : Math.abs(serverOffsetMs) > 60_000
+    ? clientStartMs + serverOffsetMs
+    : clientStartMs;
+  const authoritativeStartIso = new Date(startMs).toISOString();
   const computedEndIso = new Date(startMs + data.durationMinutes * 60_000).toISOString();
 
   let newClass: any = null;
@@ -142,7 +156,7 @@ export async function createVirtualClass(
     topic: data.topic || null,
     exam_type_id: data.examTypeId || null,
     institution_id: data.institutionId || null,
-    scheduled_start: data.scheduledStart,
+    scheduled_start: authoritativeStartIso,
     scheduled_end: computedEndIso,
     duration_minutes: data.durationMinutes,
     max_capacity: data.maxCapacity,
@@ -154,7 +168,7 @@ export async function createVirtualClass(
     host_announcements: data.hostAnnouncements || null,
     pre_join_question: data.preJoinQuestion?.trim() || null,
     status: data.isInstant ? "live" : "scheduled",
-    actual_started_at: data.isInstant ? data.scheduledStart : null,
+    actual_started_at: data.isInstant ? authoritativeStartIso : null,
   };
 
   const { data: inserted, error } = await supabase

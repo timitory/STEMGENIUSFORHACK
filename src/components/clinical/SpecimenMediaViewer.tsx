@@ -252,7 +252,56 @@ export function SpecimenMediaViewer({
   const [highContrast, setHighContrast] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
+  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+  const pinchDistRef = useRef<number | null>(null);
+  const pinchStartZoomRef = useRef<number>(1);
+  const touchPanStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const resetView = () => {
+    setZoom(1);
+    setRotation(typeof activeMedia?.crop_rect?.rotation === "number" ? activeMedia.crop_rect.rotation : 0);
+    setPanOffset({ x: 0, y: 0 });
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchDistRef.current = Math.hypot(dx, dy);
+      pinchStartZoomRef.current = zoom;
+      touchPanStartRef.current = null;
+    } else if (e.touches.length === 1 && zoom > 1) {
+      touchPanStartRef.current = {
+        x: e.touches[0].clientX,
+        y: e.touches[0].clientY,
+        origX: panOffset.x,
+        origY: panOffset.y,
+      };
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchDistRef.current) {
+      e.preventDefault();
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const nextZoom = Math.min(3.5, Math.max(0.75, Number((pinchStartZoomRef.current * (dist / pinchDistRef.current)).toFixed(2))));
+      setZoom(nextZoom);
+    } else if (e.touches.length === 1 && touchPanStartRef.current && zoom > 1) {
+      e.preventDefault();
+      setPanOffset({
+        x: touchPanStartRef.current.origX + (e.touches[0].clientX - touchPanStartRef.current.x),
+        y: touchPanStartRef.current.origY + (e.touches[0].clientY - touchPanStartRef.current.y),
+      });
+    }
+  };
+
+  const handleTouchEnd = () => {
+    pinchDistRef.current = null;
+    touchPanStartRef.current = null;
+  };
 
   const activeMedia = media[activeAngleIdx];
 
@@ -335,7 +384,7 @@ export function SpecimenMediaViewer({
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1 justify-end">
           <Button type="button" variant="outline" size="icon" className="h-7 w-7" onClick={() => setZoom((z) => Math.max(0.75, z - 0.25))} title="Zoom out">
             <ZoomOut className="h-3.5 w-3.5" />
           </Button>
@@ -359,18 +408,29 @@ export function SpecimenMediaViewer({
           >
             <Contrast className="h-3.5 w-3.5" />
           </Button>
+          {(zoom !== 1 || panOffset.x !== 0 || panOffset.y !== 0) && (
+            <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={resetView} title="Reset zoom & pan">
+              Reset
+            </Button>
+          )}
           <Button type="button" variant="outline" size="icon" className="h-7 w-7" onClick={toggleFullscreen} title="Toggle fullscreen">
             {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </Button>
         </div>
       </div>
 
-      {/* Viewport */}
-      <div className="overflow-auto rounded-lg bg-background/60 p-2 max-h-[460px]">
+      {/* Viewport (supports touch pinch-to-zoom & drag panning) */}
+      <div
+        className="overflow-auto rounded-lg bg-background/60 p-1.5 sm:p-2 max-h-[380px] sm:max-h-[460px]"
+        style={{ touchAction: zoom > 1 ? "none" : "pan-y" }}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+      >
         <div
-          className="transition-transform duration-200 origin-center"
+          className="transition-transform duration-150 origin-center"
           style={{
-            transform: `scale(${zoom}) rotate(${rotation}deg)`,
+            transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${zoom}) rotate(${rotation}deg)`,
             filter: highContrast ? "contrast(1.35) brightness(1.08)" : undefined,
           }}
         >
@@ -441,9 +501,9 @@ export function SpecimenMediaViewer({
                   <h4 className="text-xs font-bold uppercase tracking-wider text-primary">{panel.name}</h4>
                   <div className="divide-y divide-border/50 text-xs">
                     {panel.items?.map((item) => (
-                      <div key={item.test} className="py-1.5 flex items-center justify-between gap-2">
+                      <div key={item.test} className="py-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                         <span className="font-medium text-foreground">{item.test}</span>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono font-bold text-foreground">{item.value}</span>
                           <span className="text-[10px] text-muted-foreground">({item.ref})</span>
                           {item.flag && item.flag !== "NORMAL" && (

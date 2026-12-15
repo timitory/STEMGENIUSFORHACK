@@ -37,6 +37,8 @@ import { ClinicalDisclaimerBanner } from "@/components/clinical/ClinicalDisclaim
 import { SpecimenMediaViewer } from "@/components/clinical/SpecimenMediaViewer";
 import {
   ArrowLeft,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Eye,
   FileImage,
@@ -67,6 +69,7 @@ export default function OSCESimulator() {
   const [starting, setStarting] = useState(false);
   const [sending, setSending] = useState(false);
   const [grading, setGrading] = useState(false);
+  const [mobileBriefOpen, setMobileBriefOpen] = useState(false);
   const [mode, setMode] = useState<ClinicalExamMode>("mock_exam");
 
   const [bundle, setBundle] = useState<ClinicalAttemptBundle | null>(null);
@@ -318,9 +321,25 @@ export default function OSCESimulator() {
           onFinishExam={() => void handleCompleteOSCE()}
         />
 
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-5 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 overflow-x-hidden">
+          {/* Mobile Collapsible Station Brief Toggle so Patient Interaction stays front & center */}
+          <div className="lg:hidden">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setMobileBriefOpen((v) => !v)}
+              className="w-full justify-between text-xs h-9"
+            >
+              <span className="truncate">
+                Patient Brief &amp; Investigations ({patient?.patient_name || "Station"} • {revealedMedia.length} media)
+              </span>
+              {mobileBriefOpen ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
+            </Button>
+          </div>
+
           {/* Left Panel: Candidate Instructions, Patient Card & Rubric Overview */}
-          <div className="lg:col-span-4 space-y-4">
+          <div className={`lg:col-span-4 space-y-4 ${mobileBriefOpen ? "block" : "hidden lg:block"}`}>
             <Card className="p-4 space-y-3 border-emerald-500/30 bg-emerald-500/5">
               <div className="flex items-center justify-between">
                 <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40">
@@ -442,7 +461,7 @@ export default function OSCESimulator() {
                   return (
                     <div key={idx} className={`flex ${isStudent ? "justify-end" : "justify-start"}`}>
                       <div
-                        className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                        className={`max-w-[90%] sm:max-w-[85%] rounded-2xl px-3.5 sm:px-4 py-2.5 text-xs sm:text-sm leading-relaxed break-words ${
                           isStudent
                             ? "bg-primary text-primary-foreground rounded-br-sm"
                             : "bg-secondary/80 text-foreground border border-border/60 rounded-bl-sm"

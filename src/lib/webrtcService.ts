@@ -59,6 +59,15 @@ export interface DetailedPeerStats {
   localVideoState: string;
   remoteAudioState: string;
   remoteVideoState: string;
+  audioDirection?: string;
+  audioCurrentDirection?: string;
+  videoDirection?: string;
+  videoCurrentDirection?: string;
+  localAudioTrackCount?: number;
+  localVideoTrackCount?: number;
+  remoteAudioTrackCount?: number;
+  remoteVideoTrackCount?: number;
+  diagnosticHint?: string;
   hasMediaFlow: boolean;
   sampledAt: string;
 }
@@ -184,34 +193,16 @@ export function createPeerConnection(
 
   const pc = new RTCPeerConnection(rtcConfig);
 
-  // Add local tracks so remote side receives our audio/video
+  // Add active local tracks immediately if already acquired (matching Tutor Marketplace's
+  // pre-acquired stream path). NOTE: Never preallocate unassociated addTransceiver() slots
+  // before setRemoteDescription(offer) on an answerer, as that creates mid=null orphans
+  // while the remote offer creates recvonly transceivers causing 1-way/alternating audio.
+  // Instead, ensureBidirectionalTransceivers() prepares transceivers strictly at
+  // offer/answer creation time.
   if (localStream) {
     localStream.getTracks().forEach((track) => {
       pc.addTrack(track, localStream);
     });
-  }
-
-  // Pre-allocate sendrecv audio & video transceivers when requested so rooms where
-  // participants join muted/camera-off still negotiate full ICE + DTLS upfront
-  // and later mic/camera activation works instantaneously via replaceTrack().
-  if (options?.preallocateAudioVideo) {
-    const transceivers = pc.getTransceivers();
-    const hasAudio = transceivers.some(
-      (t) => t.sender.track?.kind === "audio" || t.receiver.track?.kind === "audio"
-    );
-    const hasVideo = transceivers.some(
-      (t) => t.sender.track?.kind === "video" || t.receiver.track?.kind === "video"
-    );
-    try {
-      if (!hasAudio) {
-        pc.addTransceiver("audio", { direction: "sendrecv" });
-      }
-      if (!hasVideo) {
-        pc.addTransceiver("video", { direction: "sendrecv" });
-      }
-    } catch (err) {
-      console.warn(`[WebRTC:${targetUserId}] Transceiver preallocation warning:`, err);
-    }
   }
 
   // Single unified icegatheringstatechange listener so waiting helper doesn't get overwritten
@@ -727,10 +718,83 @@ export async function captureScreenShareStream(): Promise<MediaStream> {
 }
 
 /**
+ * Ensures RTCPeerConnection transceivers are cleanly configured for bidirectional (sendrecv)
+ * audio and video right before createOffer() or createAnswer(), and attaches any currently
+ * active local tracks to the exact negotiated transceivers.
+ *
+ * - In "offer" mode: guarantees an audio and video transceiver exist (via replaceTrack/addTrack
+ *   when local tracks exist, or addTransceiver({ direction: "sendrecv" }) when muted) so ICE/DTLS
+ *   and m-lines are negotiated upfront without orphans.
+ * - In "answer" mode: MUST be called AFTER setRemoteDescription(offer) and BEFORE createAnswer().
+ *   Upgrades the remote-created transceivers (which default to "recvonly" if local tracks were
+ *   not added beforehand) to "sendrecv" and binds active local tracks onto their senders.
+ */
+export async function ensureBidirectionalTransceivers(
+  pc: RTCPeerConnection,
+  localStream: MediaStream | null,
+  role: "offer" | "answer"
+): Promise<void> {
+  if (pc.connectionState === "closed") return;
+
+  const findTransceiverForKind = (kind: "audio" | "video"): RTCRtpTransceiver | undefined => {
+    const active = pc.getTransceivers().filter((t) => !(t as RTCRtpTransceiver & { stopped?: boolean }).stopped);
+    // Prefer actively associated transceivers (mid !== null) so we never bind to an unassociated slot
+    return (
+      active.find(
+        (t) =>
+          t.mid !== null &&
+          (t.receiver.track?.kind === kind || t.sender.track?.kind === kind)
+      ) ??
+      active.find(
+        (t) => t.receiver.track?.kind === kind || t.sender.track?.kind === kind
+      )
+    );
+  };
+
+  for (const kind of ["audio", "video"] as const) {
+    const liveTrack =
+      localStream?.getTracks().find((t) => t.kind === kind && t.readyState === "live") ?? null;
+    let transceiver = findTransceiverForKind(kind);
+
+    if (!transceiver && role === "offer") {
+      try {
+        if (liveTrack && localStream) {
+          pc.addTrack(liveTrack, localStream);
+          transceiver = findTransceiverForKind(kind);
+        } else {
+          transceiver = pc.addTransceiver(kind, { direction: "sendrecv" });
+        }
+      } catch (err) {
+        console.warn(`[WebRTC] Could not initialize ${kind} offer transceiver:`, err);
+      }
+    }
+
+    if (transceiver) {
+      // Upgrade recvonly / inactive negotiated transceivers to sendrecv so BOTH peers
+      // can send and receive media simultaneously regardless of join order or initial mute state.
+      if (transceiver.direction !== "sendrecv") {
+        try {
+          transceiver.direction = "sendrecv";
+        } catch (err) {
+          console.warn(`[WebRTC] Could not set ${kind} transceiver direction=sendrecv:`, err);
+        }
+      }
+      if (liveTrack && transceiver.sender.track?.id !== liveTrack.id) {
+        try {
+          await transceiver.sender.replaceTrack(liveTrack);
+        } catch (err) {
+          console.warn(`[WebRTC] Could not attach live ${kind} track onto transceiver:`, err);
+        }
+      }
+    }
+  }
+}
+
+/**
  * Synchronizes local audio/video/screen tracks onto an RTCPeerConnection.
- * Crucially upgrades receive-only transceivers (`recvonly`/`inactive`) to `sendrecv`
- * and triggers SDP renegotiation so participants who initially joined camera-off
- * can publish camera or screen-share video mid-session.
+ * Always targets associated non-stopped transceivers first, sets `sendrecv` direction,
+ * and triggers SDP renegotiation whenever `currentDirection` lacks `"send"` or a new
+ * m-line was added so peers who joined muted/camera-off can transmit seamlessly mid-session.
  */
 export async function syncPeerSendersAndRenegotiate(
   pc: RTCPeerConnection,
@@ -751,44 +815,59 @@ export async function syncPeerSendersAndRenegotiate(
     track: MediaStreamTrack | null,
     stream: MediaStream | null
   ) => {
-    const transceivers = pc.getTransceivers();
-    const matchedTransceiver = transceivers.find(
-      (t) =>
-        t.sender.track?.kind === kind ||
-        t.receiver.track?.kind === kind ||
-        t.mid !== null && t.sender.track === null && t.receiver.track?.kind === kind
-    );
+    const activeTransceivers = pc.getTransceivers().filter((t) => !(t as RTCRtpTransceiver & { stopped?: boolean }).stopped);
+    const matchedTransceiver =
+      activeTransceivers.find(
+        (t) =>
+          t.mid !== null &&
+          (t.receiver.track?.kind === kind || t.sender.track?.kind === kind)
+      ) ??
+      activeTransceivers.find(
+        (t) => t.receiver.track?.kind === kind || t.sender.track?.kind === kind
+      );
+
     const existingSender =
       matchedTransceiver?.sender ??
       pc.getSenders().find((s) => s.track?.kind === kind);
 
     if (existingSender) {
-      try {
-        await existingSender.replaceTrack(track);
-      } catch (err) {
-        console.warn(`[WebRTC] replaceTrack(${kind}) failed; marking for renegotiation:`, err);
-        if (track && stream) {
+      const currentTrackId = existingSender.track?.id ?? null;
+      const nextTrackId = track?.id ?? null;
+      if (currentTrackId !== nextTrackId) {
+        try {
+          await existingSender.replaceTrack(track);
+        } catch (err) {
+          console.warn(`[WebRTC] replaceTrack(${kind}) failed; marking for renegotiation:`, err);
+          if (track && stream) {
+            needsRenegotiation = true;
+          }
+        }
+      }
+
+      if (matchedTransceiver && track) {
+        const dir = matchedTransceiver.direction;
+        const curDir = matchedTransceiver.currentDirection;
+        if (dir !== "sendrecv" && dir !== "sendonly") {
+          try {
+            matchedTransceiver.direction = "sendrecv";
+            needsRenegotiation = true;
+          } catch (err) {
+            console.warn(`[WebRTC] Could not upgrade ${kind} transceiver direction:`, err);
+          }
+        } else if (curDir !== "sendrecv" && curDir !== "sendonly") {
+          // Even if desired direction was sendrecv, the negotiated SDP may still be recvonly
+          // (or null if never negotiated with send capability) — renegotiate now!
           needsRenegotiation = true;
         }
       }
-      console.debug(`[WebRTC] replaceTrack(${kind})`, {
+      console.debug(`[WebRTC] syncKind(${kind})`, {
         hasTrack: Boolean(track),
         trackId: track?.id ?? null,
+        mid: matchedTransceiver?.mid ?? null,
         direction: matchedTransceiver?.direction ?? null,
+        currentDirection: matchedTransceiver?.currentDirection ?? null,
+        needsRenegotiation,
       });
-      if (
-        track &&
-        matchedTransceiver &&
-        matchedTransceiver.direction !== "sendrecv" &&
-        matchedTransceiver.direction !== "sendonly"
-      ) {
-        try {
-          matchedTransceiver.direction = "sendrecv";
-          needsRenegotiation = true;
-        } catch (err) {
-          console.warn(`[WebRTC] Could not upgrade ${kind} transceiver direction:`, err);
-        }
-      }
     } else if (track && stream) {
       pc.addTrack(track, stream);
       needsRenegotiation = true;
@@ -804,7 +883,7 @@ export async function syncPeerSendersAndRenegotiate(
   if (pc.signalingState === "stable") {
     await opts.onRenegotiate();
   } else {
-    // Queue renegotiation for the moment the current SDP exchange returns to stable
+    // Queue renegotiation once the active SDP exchange returns to stable
     const handleStateChange = () => {
       if (pc.connectionState === "closed") {
         pc.removeEventListener("signalingstatechange", handleStateChange);
@@ -898,6 +977,10 @@ export async function collectDetailedPeerStats(
     localVideoState: describeTrack(localStream, "video"),
     remoteAudioState: describeTrack(remoteStream, "audio"),
     remoteVideoState: describeTrack(remoteStream, "video"),
+    localAudioTrackCount: localStream?.getAudioTracks().filter((t) => t.readyState === "live").length ?? 0,
+    localVideoTrackCount: localStream?.getVideoTracks().filter((t) => t.readyState === "live").length ?? 0,
+    remoteAudioTrackCount: remoteStream?.getAudioTracks().filter((t) => t.readyState === "live").length ?? 0,
+    remoteVideoTrackCount: remoteStream?.getVideoTracks().filter((t) => t.readyState === "live").length ?? 0,
     hasMediaFlow: false,
     sampledAt: new Date().toISOString(),
   };
@@ -905,6 +988,17 @@ export async function collectDetailedPeerStats(
   if (pc.connectionState === "closed") return base;
 
   try {
+    const transceivers = pc.getTransceivers().filter((t) => !(t as RTCRtpTransceiver & { stopped?: boolean }).stopped);
+    const aTrans =
+      transceivers.find((t) => t.mid !== null && (t.receiver.track?.kind === "audio" || t.sender.track?.kind === "audio")) ??
+      transceivers.find((t) => t.receiver.track?.kind === "audio" || t.sender.track?.kind === "audio");
+    const vTrans =
+      transceivers.find((t) => t.mid !== null && (t.receiver.track?.kind === "video" || t.sender.track?.kind === "video")) ??
+      transceivers.find((t) => t.receiver.track?.kind === "video" || t.sender.track?.kind === "video");
+    base.audioDirection = aTrans?.direction ?? "none";
+    base.audioCurrentDirection = aTrans?.currentDirection ?? "none";
+    base.videoDirection = vTrans?.direction ?? "none";
+    base.videoCurrentDirection = vTrans?.currentDirection ?? "none";
     const stats = await pc.getStats();
     stats.forEach((report) => {
       if (report.type === "candidate-pair" && report.nominated) {
@@ -956,6 +1050,22 @@ export async function collectDetailedPeerStats(
         base.videoPacketsSent +
         base.videoPacketsReceived >
       0;
+
+    if (pc.iceConnectionState === "failed" || pc.connectionState === "failed") {
+      base.diagnosticHint = "Stage 4 (ICE): ICE failed — check firewall/TURN relay";
+    } else if (pc.connectionState !== "connected") {
+      base.diagnosticHint = `Stage 4 (ICE): Handshake in state ${pc.connectionState}`;
+    } else if ((base.localAudioTrackCount ?? 0) > 0 && base.audioCurrentDirection !== "sendrecv" && base.audioCurrentDirection !== "sendonly") {
+      base.diagnosticHint = `Stage 3 (SDP): Audio currentDirection=${base.audioCurrentDirection} — renegotiating sendrecv`;
+    } else if ((base.localAudioTrackCount ?? 0) > 0 && base.audioPacketsSent === 0) {
+      base.diagnosticHint = "Stage 2 (Publish): Local mic live but 0 outbound audio packets";
+    } else if ((base.remoteAudioTrackCount ?? 0) === 0 && base.audioPacketsReceived > 0) {
+      base.diagnosticHint = "Stage 7 (Attachment): Audio RTP arriving but no live remote MediaStream track";
+    } else if (base.hasMediaFlow) {
+      base.diagnosticHint = "Stage 6 (Playback/Flow): Bidirectional RTP active";
+    } else {
+      base.diagnosticHint = "Connected (awaiting mic/cam unmute or media frames)";
+    }
   } catch (err) {
     console.debug("[WebRTC] collectDetailedPeerStats warning:", err);
   }

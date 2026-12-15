@@ -27,7 +27,7 @@ import {
   HelpCircle, Users, LogOut, Radio, ThumbsUp, Send, CheckCircle2,
   AlertCircle, Sparkles, Loader2, Volume2, Maximize2, ShieldCheck,
   Disc, Info, ChevronRight, X, Lock, KeyRound, FileUp, Download, Square, ScreenShare,
-  Clock, RefreshCw, Image as ImageIcon, PlusCircle, Wifi, MoreVertical, Bell
+  Clock, RefreshCw, Image as ImageIcon, PlusCircle, Wifi, MoreVertical, Bell, ChevronDown, PenTool
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -38,6 +38,7 @@ import {
   captureScreenShareStream,
   isScreenShareSupported,
   syncPeerSendersAndRenegotiate,
+  ensureBidirectionalTransceivers,
   applyAdaptiveVideoBitrate,
   collectDetailedPeerStats,
   type IceServerConfig,
@@ -78,6 +79,16 @@ import {
   SharedContentLightbox,
   type SharedLightboxContent,
 } from "@/components/classroom/SharedContentLightbox";
+import {
+  VirtualClassPreJoin,
+  type PreJoinMediaResult,
+} from "@/components/classroom/VirtualClassPreJoin";
+import {
+  OptionalClassWhiteboard,
+  type WhiteboardConfig,
+  type WhiteboardElement,
+  type WhiteboardOpMessage,
+} from "@/components/classroom/OptionalClassWhiteboard";
 import { VirtualClass, ClassQAItem, ClassHandRaise } from "@/types/virtualClasses";
 
 interface ChatMessage {
@@ -203,29 +214,60 @@ function RemotePeerTile({
 
 /**
  * Plays a single remote peer's audio track without duplicating sound across stage/tiles.
+ * Surfaces browser autoplay blocks so a user gesture immediately unlocks playback.
  */
-function RemotePeerAudio({ stream }: { stream: MediaStream }) {
+function RemotePeerAudio({
+  stream,
+  onAutoplayBlocked,
+  onAutoplayPlaying,
+}: {
+  stream: MediaStream;
+  onAutoplayBlocked?: () => void;
+  onAutoplayPlaying?: () => void;
+}) {
   const audioElRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
     const el = audioElRef.current;
     if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
-    }
-    el.play().catch(() => {});
 
-    const onAddTrack = () => {
+    const tryPlay = () => {
       if (el.srcObject !== stream) {
         el.srcObject = stream;
       }
-      el.play().catch(() => {});
+      el.play()
+        .then(() => {
+          onAutoplayPlaying?.();
+        })
+        .catch((err: unknown) => {
+          const name = (err as { name?: string } | null)?.name;
+          if (name === "NotAllowedError") {
+            onAutoplayBlocked?.();
+          }
+        });
+    };
+
+    tryPlay();
+
+    const attachTrackPlay = (t: MediaStreamTrack) => {
+      if (t.kind === "audio") {
+        t.addEventListener("unmute", tryPlay);
+      }
+    };
+    stream.getAudioTracks().forEach(attachTrackPlay);
+
+    const onAddTrack = (ev: MediaStreamTrackEvent) => {
+      if (ev.track) attachTrackPlay(ev.track);
+      tryPlay();
     };
     stream.addEventListener("addtrack", onAddTrack);
-    return () => stream.removeEventListener("addtrack", onAddTrack);
-  }, [stream]);
+    return () => {
+      stream.removeEventListener("addtrack", onAddTrack);
+      stream.getAudioTracks().forEach((t) => t.removeEventListener("unmute", tryPlay));
+    };
+  }, [stream, onAutoplayBlocked, onAutoplayPlaying]);
 
-  return <audio ref={audioElRef} autoPlay playsInline />;
+  return <audio ref={audioElRef} data-classroom-remote-audio="true" autoPlay playsInline />;
 }
 
 /**
@@ -302,7 +344,13 @@ export default function VirtualClassroomRoom() {
   const [handRaised, setHandRaised] = useState(false);
   const [canSpeak, setCanSpeak] = useState(false); // Host approved hand raise
 
-  // Media streams
+  // Media streams & pre-join gate
+  const [hasEnteredClassroom, setHasEnteredClassroom] = useState(false);
+  const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
+  const [availableAudioDevices, setAvailableAudioDevices] = useState<MediaDeviceInfo[]>([]);
+  const [availableVideoDevices, setAvailableVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedAudioDeviceId, setSelectedAudioDeviceId] = useState<string>("");
+  const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState<string>("");
   const [videoActive, setVideoActive] = useState(false);
   const [micActive, setMicActive] = useState(false);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
@@ -368,6 +416,8 @@ export default function VirtualClassroomRoom() {
   const activeScreenSharersMapRef = useRef<Map<string, { userId: string; name: string }>>(new Map());
   const autoReconnectAttemptsRef = useRef<Map<string, { count: number; lastAt: number }>>(new Map());
   const recentPeerOfferAtRef = useRef<Map<string, number>>(new Map());
+  const peerJoinNonceRef = useRef<Map<string, string | number>>(new Map());
+  const myJoinNonceRef = useRef<string>(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   const channelRef = useRef<any>(null);
@@ -380,6 +430,98 @@ export default function VirtualClassroomRoom() {
     videoActive: false,
     isScreenSharing: false,
   });
+
+  // Optional Collaborative Whiteboard (disabled by default until enabled by Host)
+  const [whiteboardConfig, setWhiteboardConfig] = useState<WhiteboardConfig>({
+    enabled: false,
+    isOpen: false,
+    drawMode: "host_only",
+    allowedUserIds: [],
+    activePage: 0,
+    pageCount: 1,
+  });
+  const [whiteboardElements, setWhiteboardElements] = useState<WhiteboardElement[]>([]);
+  const [whiteboardVisibleLocally, setWhiteboardVisibleLocally] = useState(false);
+  const whiteboardConfigRef = useRef(whiteboardConfig);
+  whiteboardConfigRef.current = whiteboardConfig;
+  const whiteboardElementsRef = useRef(whiteboardElements);
+  whiteboardElementsRef.current = whiteboardElements;
+
+  const applyWhiteboardMessage = (msg: WhiteboardOpMessage) => {
+    if (msg.kind === "wb_chunk") {
+      setWhiteboardElements((prev) => {
+        const idx = prev.findIndex((e) => e.id === msg.id);
+        if (idx >= 0) {
+          const updated = [...prev];
+          updated[idx] = {
+            ...updated[idx],
+            points: [...updated[idx].points, ...msg.points],
+          };
+          return updated;
+        }
+        return [
+          ...prev,
+          {
+            id: msg.id,
+            pageIndex: msg.pageIndex,
+            authorId: msg.authorId,
+            tool: msg.tool,
+            color: msg.color,
+            size: msg.size,
+            points: [...msg.points],
+          },
+        ];
+      });
+    } else if (msg.kind === "wb_add") {
+      setWhiteboardElements((prev) => {
+        const idx = prev.findIndex((e) => e.id === msg.element.id);
+        if (idx >= 0) {
+          const updated = [...prev];
+          updated[idx] = msg.element;
+          return updated;
+        }
+        return [...prev, msg.element];
+      });
+    } else if (msg.kind === "wb_remove") {
+      setWhiteboardElements((prev) => prev.filter((e) => e.id !== msg.id));
+    } else if (msg.kind === "wb_clear_page") {
+      setWhiteboardElements((prev) => prev.filter((e) => e.pageIndex !== msg.pageIndex));
+    } else if (msg.kind === "wb_snapshot") {
+      setWhiteboardConfig(msg.config);
+      setWhiteboardVisibleLocally(Boolean(msg.config.enabled && msg.config.isOpen));
+      setWhiteboardElements(msg.elements);
+    }
+  };
+
+  const broadcastWhiteboardConfig = (nextConfig: WhiteboardConfig) => {
+    setWhiteboardConfig(nextConfig);
+    setWhiteboardVisibleLocally(Boolean(nextConfig.enabled && nextConfig.isOpen));
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "whiteboard_config",
+      payload: nextConfig,
+    });
+  };
+
+  const handleHostUpdateWhiteboardConfig = (patch: Partial<WhiteboardConfig>) => {
+    if (!isHost) return;
+    const nextConfig: WhiteboardConfig = { ...whiteboardConfigRef.current, ...patch };
+    broadcastWhiteboardConfig(nextConfig);
+  };
+
+  const sendWhiteboardOp = (msg: WhiteboardOpMessage) => {
+    if (msg.kind !== "wb_chunk") {
+      // Chunks for local sender are already rendered live via activeDraftRef inside OptionalClassWhiteboard
+      applyWhiteboardMessage(msg);
+    } else {
+      applyWhiteboardMessage(msg);
+    }
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "whiteboard_op",
+      payload: msg,
+    });
+  };
 
   const appendWebRtcLog = (
     event: string,
@@ -634,7 +776,151 @@ export default function VirtualClassroomRoom() {
     }
   };
 
-  // Helper: sync current active audio/video/screen tracks to all peer connections & renegotiate (including recvonly -> sendrecv upgrades)
+  const getCurrentLocalMediaStream = () => {
+    const tracks: MediaStreamTrack[] = [];
+    const vTrack = mediaStateRef.current.isScreenSharing
+      ? screenStreamRef.current?.getVideoTracks()[0]
+      : localStreamRef.current?.getVideoTracks()[0];
+    const aTrack = localStreamRef.current?.getAudioTracks()[0];
+    if (vTrack && vTrack.readyState === "live") tracks.push(vTrack);
+    if (aTrack && aTrack.readyState === "live") tracks.push(aTrack);
+    return tracks.length > 0 ? new MediaStream(tracks) : null;
+  };
+
+  const unlockRemoteAudioPlayback = () => {
+    if (typeof document === "undefined") return;
+    const audios = document.querySelectorAll<HTMLAudioElement>('audio[data-classroom-remote-audio="true"]');
+    let stillBlocked = false;
+    audios.forEach((el) => {
+      el.play().catch((err: unknown) => {
+        const name = (err as { name?: string } | null)?.name;
+        if (name === "NotAllowedError") stillBlocked = true;
+      });
+    });
+    if (!stillBlocked) {
+      setAudioAutoplayBlocked(false);
+    }
+  };
+
+  const handlePreJoinConfirm = (result: PreJoinMediaResult) => {
+    unlockRemoteAudioPlayback();
+    if (result.stream) {
+      localStreamRef.current = result.stream;
+      const aTrack = result.stream.getAudioTracks()[0];
+      if (aTrack) {
+        appendWebRtcLog("local_track_acquired", undefined, null, `prejoin-audio:${aTrack.label}`);
+        aTrack.onended = () => {
+          appendWebRtcLog("local_track_ended", undefined, null, "audio ended");
+          setMicActive(false);
+          void syncLocalTracksToPeers();
+        };
+      }
+      const vTrack = result.stream.getVideoTracks()[0];
+      if (vTrack) {
+        appendWebRtcLog("local_track_acquired", undefined, null, `prejoin-video:${vTrack.label}`);
+        vTrack.onended = () => {
+          appendWebRtcLog("local_track_ended", undefined, null, "video ended");
+          setVideoActive(false);
+          if (!mediaStateRef.current.isScreenSharing) attachVideoStream(null);
+          void syncLocalTracksToPeers();
+        };
+      }
+    } else {
+      localStreamRef.current = null;
+    }
+
+    mediaStateRef.current = {
+      micActive: result.micActive,
+      videoActive: result.videoActive,
+      isScreenSharing: false,
+    };
+    setMicActive(result.micActive);
+    setVideoActive(result.videoActive);
+    setAvailableAudioDevices(result.audioDevices);
+    setAvailableVideoDevices(result.videoDevices);
+    setSelectedAudioDeviceId(result.audioDeviceId);
+    setSelectedVideoDeviceId(result.videoDeviceId);
+    setHasEnteredClassroom(true);
+  };
+
+  const switchAudioDevice = async (deviceId: string) => {
+    setSelectedAudioDeviceId(deviceId);
+    if (!micActive) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          deviceId: deviceId ? { exact: deviceId } : undefined,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      const newTrack = stream.getAudioTracks()[0];
+      if (!newTrack) return;
+      appendWebRtcLog("local_track_acquired", undefined, null, `switch-audio:${newTrack.label}`);
+      newTrack.onended = () => {
+        appendWebRtcLog("local_track_ended", undefined, null, "audio ended");
+        setMicActive(false);
+        void syncLocalTracksToPeers();
+      };
+      if (!localStreamRef.current) {
+        localStreamRef.current = new MediaStream();
+      }
+      localStreamRef.current.getAudioTracks().forEach((t) => {
+        t.stop();
+        localStreamRef.current!.removeTrack(t);
+      });
+      localStreamRef.current.addTrack(newTrack);
+      await syncLocalTracksToPeers();
+      toast.success("Switched microphone");
+    } catch (err: unknown) {
+      const msg = (err as { message?: string } | null)?.message || "Could not switch microphone";
+      toast.error(msg);
+    }
+  };
+
+  const switchVideoDevice = async (deviceId: string) => {
+    setSelectedVideoDeviceId(deviceId);
+    if (!videoActive) return;
+    try {
+      const peerTotal = peerConnectionsRef.current.size;
+      const camStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          deviceId: deviceId ? { exact: deviceId } : undefined,
+          width: { ideal: peerTotal >= 4 ? 640 : 960, max: 1280 },
+          height: { ideal: peerTotal >= 4 ? 360 : 540, max: 720 },
+          frameRate: { ideal: peerTotal >= 4 ? 15 : 24, max: 24 },
+        },
+      });
+      const newTrack = camStream.getVideoTracks()[0];
+      if (!newTrack) return;
+      appendWebRtcLog("local_track_acquired", undefined, null, `switch-video:${newTrack.label}`);
+      newTrack.onended = () => {
+        appendWebRtcLog("local_track_ended", undefined, null, "video ended");
+        setVideoActive(false);
+        if (!mediaStateRef.current.isScreenSharing) attachVideoStream(null);
+        void syncLocalTracksToPeers();
+      };
+      if (!localStreamRef.current) {
+        localStreamRef.current = new MediaStream();
+      }
+      localStreamRef.current.getVideoTracks().forEach((t) => {
+        t.stop();
+        localStreamRef.current!.removeTrack(t);
+      });
+      localStreamRef.current.addTrack(newTrack);
+      if (!mediaStateRef.current.isScreenSharing) {
+        attachVideoStream(localStreamRef.current);
+      }
+      await syncLocalTracksToPeers();
+      toast.success("Switched camera");
+    } catch (err: unknown) {
+      const msg = (err as { message?: string } | null)?.message || "Could not switch camera";
+      toast.error(msg);
+    }
+  };
+
+  // Helper: sync current active audio/video/screen tracks to all peer connections & renegotiate
   const syncLocalTracksToPeers = async (
     overrideScreenSharing?: boolean
   ) => {
@@ -672,6 +958,7 @@ export default function VirtualClassroomRoom() {
           makingOfferMapRef.current.set(remoteUserId, true);
           try {
             appendWebRtcLog("negotiation_started", remoteUserId, pc, "Sender sync renegotiation");
+            await ensureBidirectionalTransceivers(pc, getCurrentLocalMediaStream(), "offer");
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
             channelRef.current.send({
@@ -681,6 +968,7 @@ export default function VirtualClassroomRoom() {
                 fromUserId: user.id,
                 toUserId: remoteUserId,
                 name: profileNameRef.current,
+                joinNonce: myJoinNonceRef.current,
                 sdp: offer,
               },
             });
@@ -749,12 +1037,16 @@ export default function VirtualClassroomRoom() {
         return nextAccess;
       });
 
-      // Automatically execute completion workflow when an active live session hits zero
+      // Automatically execute completion workflow only when a session's authoritative
+      // end time has genuinely elapsed (and never within 15s of startMs as a clock-skew safeguard).
+      const elapsedSinceStartMs = next.endMs - next.startMs - next.seconds * 1000;
       if (
         next.phase === "ended" &&
         virtualClass.status === "live" &&
         isHostRef.current &&
-        !autoCompletionTriggeredRef.current
+        !autoCompletionTriggeredRef.current &&
+        Date.now() + serverOffsetMs - next.startMs >= 15_000 &&
+        elapsedSinceStartMs >= 15_000
       ) {
         autoCompletionTriggeredRef.current = true;
         endClassAndGenerateRecording(
@@ -921,7 +1213,7 @@ export default function VirtualClassroomRoom() {
   // proven startup order: await ICE/TURN config BEFORE subscribing and use stable refs to prevent teardowns)
   const isRoomLockedEarly = Boolean(!isHost && joinAccess?.reason === "too_early");
   const canConnectRealtime = Boolean(
-    virtualClass?.id && user?.id && joinAccess !== null && !isRoomLockedEarly
+    virtualClass?.id && user?.id && joinAccess !== null && !isRoomLockedEarly && hasEnteredClassroom
   );
   useEffect(() => {
     if (!canConnectRealtime || !virtualClass?.id || !user?.id) return;
@@ -945,6 +1237,29 @@ export default function VirtualClassroomRoom() {
       return tracks.length > 0 ? new MediaStream(tracks) : null;
     };
 
+    const resetStalePeerConnection = (remoteUserId: string, reason: string) => {
+      const oldPc = peerConnectionsRef.current.get(remoteUserId);
+      if (oldPc) {
+        appendWebRtcLog("peer_connection_reset", remoteUserId, oldPc, reason);
+        try {
+          oldPc.close();
+        } catch {
+          // ignore close errors
+        }
+        peerConnectionsRef.current.delete(remoteUserId);
+      }
+      remoteStreamsRef.current.delete(remoteUserId);
+      pendingIceCandidatesRef.current.delete(remoteUserId);
+      makingOfferMapRef.current.delete(remoteUserId);
+      recentPeerOfferAtRef.current.delete(remoteUserId);
+      autoReconnectAttemptsRef.current.delete(remoteUserId);
+      const pendingTimer = disconnectTimers.get(remoteUserId);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        disconnectTimers.delete(remoteUserId);
+      }
+    };
+
     const scheduleIceRestartOffer = (remoteUserId: string, pc: RTCPeerConnection, reason: string) => {
       if (isDisposed || !activeChannel || pc.connectionState === "closed") return;
       const now = Date.now();
@@ -961,6 +1276,7 @@ export default function VirtualClassroomRoom() {
           if (isDisposed || pc.connectionState === "closed") return;
           pc.restartIce();
           if (pc.signalingState === "stable" && activeChannel) {
+            await ensureBidirectionalTransceivers(pc, getCompositeLocalStream(), "offer");
             const offer = await pc.createOffer({ iceRestart: true });
             await pc.setLocalDescription(offer);
             activeChannel.send({
@@ -970,6 +1286,7 @@ export default function VirtualClassroomRoom() {
                 fromUserId: userId,
                 toUserId: remoteUserId,
                 name: profileNameRef.current,
+                joinNonce: myJoinNonceRef.current,
                 sdp: offer,
               },
             });
@@ -992,11 +1309,17 @@ export default function VirtualClassroomRoom() {
           getCompositeLocalStream(),
           (track, stream) => {
             const existingStream = remoteStreamsRef.current.get(remoteUserId) ?? new MediaStream();
+            // Prune any previously ended track of the same kind before adding the replacement track
+            existingStream.getTracks().forEach((t) => {
+              if (t.kind === track.kind && t.readyState === "ended" && t.id !== track.id) {
+                existingStream.removeTrack(t);
+              }
+            });
             if (!existingStream.getTracks().some((t) => t.id === track.id)) {
               existingStream.addTrack(track);
             }
             stream.getTracks().forEach((t) => {
-              if (!existingStream.getTracks().some((ex) => ex.id === t.id)) {
+              if (t.readyState === "live" && !existingStream.getTracks().some((ex) => ex.id === t.id)) {
                 existingStream.addTrack(t);
               }
             });
@@ -1092,7 +1415,6 @@ export default function VirtualClassroomRoom() {
             });
           },
           {
-            preallocateAudioVideo: true,
             onIceStateChange: (iceState) => {
               appendWebRtcLog("ice_state_changed", remoteUserId, pc, `ice=${iceState}`);
             },
@@ -1123,14 +1445,23 @@ export default function VirtualClassroomRoom() {
       channel
         .on("broadcast", { event: "webrtc_peer_join" }, async ({ payload }) => {
           if (payload.userId === userId) return;
+          if (payload.toUserId && payload.toUserId !== userId) return;
           const graceTimer = peerLeaveGraceTimersRef.current.get(payload.userId);
           if (graceTimer) {
             clearTimeout(graceTimer);
             peerLeaveGraceTimersRef.current.delete(payload.userId);
           }
 
-          const now = Date.now();
-          const lastOfferAt = recentPeerOfferAtRef.current.get(payload.userId) ?? 0;
+          // Detect peer browser refresh / session restart via joinNonce and replace stale RTCPeerConnection
+          const incomingNonce = payload.joinNonce;
+          const prevNonce = peerJoinNonceRef.current.get(payload.userId);
+          if (incomingNonce && prevNonce !== undefined && prevNonce !== incomingNonce) {
+            resetStalePeerConnection(payload.userId, "Peer rejoined with fresh joinNonce");
+          }
+          if (incomingNonce) {
+            peerJoinNonceRef.current.set(payload.userId, incomingNonce);
+          }
+
           const pc = getOrCreatePeerConnection(payload.userId, payload.name);
           appendWebRtcLog("participant_joined", payload.userId, pc, payload.name);
 
@@ -1146,13 +1477,37 @@ export default function VirtualClassroomRoom() {
                 stream: emptyStream,
                 isHost: hostId === payload.userId,
                 hasVideo: false,
+                hasAudio: false,
               },
             ];
           });
 
-          // Skip duplicate rapid offers if peer already has an active or in-flight session
+          // Deterministic initial offer initiator (userId > remoteUserId) eliminates simultaneous offer races.
+          // The lower-ID peer acknowledges once (if needed) so the higher-ID peer always drives the initial handshake.
+          const isDeterministicInitiator = userId > payload.userId;
+          if (!isDeterministicInitiator) {
+            if (!payload.isReadyAck) {
+              channel.send({
+                type: "broadcast",
+                event: "webrtc_peer_join",
+                payload: {
+                  userId,
+                  toUserId: payload.userId,
+                  name: profileNameRef.current,
+                  isHost: isHostRef.current,
+                  canSpeak: canSpeakRef.current,
+                  joinNonce: myJoinNonceRef.current,
+                  isReadyAck: true,
+                },
+              });
+            }
+            return;
+          }
+
+          const now = Date.now();
+          const lastOfferAt = recentPeerOfferAtRef.current.get(payload.userId) ?? 0;
           if (
-            (pc.connectionState === "connected" || pc.connectionState === "connecting") &&
+            pc.connectionState === "connected" &&
             now - lastOfferAt < 6000
           ) {
             return;
@@ -1164,7 +1519,8 @@ export default function VirtualClassroomRoom() {
           makingOfferMapRef.current.set(payload.userId, true);
           try {
             recentPeerOfferAtRef.current.set(payload.userId, now);
-            appendWebRtcLog("negotiation_started", payload.userId, pc, "Initial join offer");
+            appendWebRtcLog("negotiation_started", payload.userId, pc, "Deterministic join offer");
+            await ensureBidirectionalTransceivers(pc, getCompositeLocalStream(), "offer");
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
             channel.send({
@@ -1174,6 +1530,7 @@ export default function VirtualClassroomRoom() {
                 fromUserId: userId,
                 toUserId: payload.userId,
                 name: profileNameRef.current,
+                joinNonce: myJoinNonceRef.current,
                 sdp: offer,
               },
             });
@@ -1186,6 +1543,13 @@ export default function VirtualClassroomRoom() {
         })
         .on("broadcast", { event: "webrtc_offer" }, async ({ payload }) => {
           if (payload.toUserId !== userId) return;
+          if (payload.joinNonce) {
+            const prevNonce = peerJoinNonceRef.current.get(payload.fromUserId);
+            if (prevNonce !== undefined && prevNonce !== payload.joinNonce) {
+              resetStalePeerConnection(payload.fromUserId, "Fresh offer joinNonce mismatch");
+            }
+            peerJoinNonceRef.current.set(payload.fromUserId, payload.joinNonce);
+          }
           const pc = getOrCreatePeerConnection(payload.fromUserId, payload.name);
           try {
             const isPolite = userId < payload.fromUserId;
@@ -1202,6 +1566,9 @@ export default function VirtualClassroomRoom() {
             }
 
             await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+            // CRITICAL: Upgrade remote-created transceivers from recvonly -> sendrecv AND attach
+            // any active local tracks BEFORE createAnswer() so BOTH directions transmit simultaneously.
+            await ensureBidirectionalTransceivers(pc, getCompositeLocalStream(), "answer");
             await flushPendingIceCandidates(payload.fromUserId, pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
@@ -1210,6 +1577,7 @@ export default function VirtualClassroomRoom() {
               event: "webrtc_answer",
               payload: { fromUserId: userId, toUserId: payload.fromUserId, sdp: answer },
             });
+            appendWebRtcLog("answer_sent", payload.fromUserId, pc);
           } catch (err) {
             console.warn("Error handling WebRTC offer:", err);
           }
@@ -1286,6 +1654,7 @@ export default function VirtualClassroomRoom() {
                 t.enabled = false;
               });
             }
+            mediaStateRef.current = { ...mediaStateRef.current, micActive: false };
             setMicActive(false);
             channel.send({
               type: "broadcast",
@@ -1327,6 +1696,39 @@ export default function VirtualClassroomRoom() {
               : prev
           );
           toast.info(`Host extended the session by ${payload.addedMinutes} minutes.`);
+        })
+        .on("broadcast", { event: "whiteboard_config" }, ({ payload }) => {
+          const cfg = payload as WhiteboardConfig;
+          setWhiteboardConfig(cfg);
+          setWhiteboardVisibleLocally(Boolean(cfg.enabled && cfg.isOpen));
+        })
+        .on("broadcast", { event: "whiteboard_op" }, ({ payload }) => {
+          const msg = payload as WhiteboardOpMessage;
+          if (msg.kind === "wb_request_snapshot") {
+            if (isHostRef.current && whiteboardConfigRef.current.enabled) {
+              channel.send({
+                type: "broadcast",
+                event: "whiteboard_op",
+                payload: {
+                  kind: "wb_snapshot",
+                  targetUserId: msg.fromUserId,
+                  config: whiteboardConfigRef.current,
+                  elements: whiteboardElementsRef.current,
+                } satisfies WhiteboardOpMessage,
+              });
+            }
+            return;
+          }
+          if (msg.kind === "wb_snapshot" && msg.targetUserId && msg.targetUserId !== userId) {
+            return;
+          }
+          if ("authorId" in msg && msg.authorId === userId) {
+            return;
+          }
+          if (msg.kind === "wb_add" && msg.element.authorId === userId) {
+            return;
+          }
+          applyWhiteboardMessage(msg);
         })
         .on(
           "postgres_changes",
@@ -1405,6 +1807,86 @@ export default function VirtualClassroomRoom() {
               .update({ peak_participants: activeCount })
               .eq("id", classId)
               .then();
+          }
+
+          // Reconcile any present remote peer missing an active RTCPeerConnection
+          // (recovers from missed initial fire-and-forget join broadcasts during simultaneous joins).
+          for (const r of roster) {
+            if (!r.userId || r.userId === userId) continue;
+            const existingPc = peerConnectionsRef.current.get(r.userId);
+            if (existingPc && existingPc.connectionState !== "closed") continue;
+
+            setRemotePeers((prev) => {
+              if (prev.some((p) => p.userId === r.userId)) return prev;
+              const emptyStream = remoteStreamsRef.current.get(r.userId) ?? new MediaStream();
+              remoteStreamsRef.current.set(r.userId, emptyStream);
+              return [
+                ...prev,
+                {
+                  userId: r.userId,
+                  name: r.name || "Participant",
+                  stream: emptyStream,
+                  isHost: Boolean(r.isHost || r.userId === hostId),
+                  hasVideo: r.videoActive,
+                  hasAudio: r.micActive,
+                  isScreenSharing: r.isScreenSharing,
+                },
+              ];
+            });
+
+            const now = Date.now();
+            if (userId > r.userId) {
+              const lastOfferAt = recentPeerOfferAtRef.current.get(r.userId) ?? 0;
+              if (now - lastOfferAt < 4000 || makingOfferMapRef.current.get(r.userId)) continue;
+              const pc = getOrCreatePeerConnection(r.userId, r.name);
+              if (pc.signalingState !== "stable") continue;
+              makingOfferMapRef.current.set(r.userId, true);
+              recentPeerOfferAtRef.current.set(r.userId, now);
+              void (async () => {
+                try {
+                  appendWebRtcLog("negotiation_started", r.userId, pc, "Presence reconciliation offer");
+                  await ensureBidirectionalTransceivers(pc, getCompositeLocalStream(), "offer");
+                  const offer = await pc.createOffer();
+                  await pc.setLocalDescription(offer);
+                  channel.send({
+                    type: "broadcast",
+                    event: "webrtc_offer",
+                    payload: {
+                      fromUserId: userId,
+                      toUserId: r.userId,
+                      name: profileNameRef.current,
+                      joinNonce: myJoinNonceRef.current,
+                      sdp: offer,
+                    },
+                  });
+                  appendWebRtcLog("offer_created", r.userId, pc);
+                } catch (err) {
+                  console.warn(`[Webinar] Presence reconciliation offer failed for ${r.userId}:`, err);
+                } finally {
+                  makingOfferMapRef.current.set(r.userId, false);
+                }
+              })();
+            } else {
+              const ackKey = -1; // keep Map<string, number> cleanly keyed below
+              void ackKey;
+              const lastAckAt = recentPeerOfferAtRef.current.get(`ack:${r.userId}`) ?? 0;
+              if (now - lastAckAt >= 4000) {
+                recentPeerOfferAtRef.current.set(`ack:${r.userId}`, now);
+                channel.send({
+                  type: "broadcast",
+                  event: "webrtc_peer_join",
+                  payload: {
+                    userId,
+                    toUserId: r.userId,
+                    name: profileNameRef.current,
+                    isHost: isHostRef.current,
+                    canSpeak: canSpeakRef.current,
+                    joinNonce: myJoinNonceRef.current,
+                    isReadyAck: true,
+                  },
+                });
+              }
+            }
           }
         })
         .on("presence", { event: "leave" }, ({ key }) => {
@@ -1502,7 +1984,8 @@ export default function VirtualClassroomRoom() {
               isScreenSharing: mediaStateRef.current.isScreenSharing,
               joinedAt: new Date().toISOString(),
             });
-            // Announce peer join to trigger WebRTC negotiation
+            // Announce peer join to trigger deterministic WebRTC negotiation
+            myJoinNonceRef.current = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
             channel.send({
               type: "broadcast",
               event: "webrtc_peer_join",
@@ -1511,9 +1994,16 @@ export default function VirtualClassroomRoom() {
                 name: profileNameRef.current,
                 isHost: isHostRef.current,
                 canSpeak: canSpeakRef.current,
-                joinNonce: Date.now(),
+                joinNonce: myJoinNonceRef.current,
               },
             });
+            if (!isHostRef.current) {
+              channel.send({
+                type: "broadcast",
+                event: "whiteboard_op",
+                payload: { kind: "wb_request_snapshot", fromUserId: userId } satisfies WhiteboardOpMessage,
+              });
+            }
           }
         });
     };
@@ -1555,6 +2045,7 @@ export default function VirtualClassroomRoom() {
       activeScreenSharersMapRef.current.clear();
       recentPeerOfferAtRef.current.clear();
       autoReconnectAttemptsRef.current.clear();
+      peerJoinNonceRef.current.clear();
       setRemotePeers([]);
     };
   }, [virtualClass?.id, user?.id, canConnectRealtime]);
@@ -1595,7 +2086,7 @@ export default function VirtualClassroomRoom() {
     } else {
       attachVideoStream(null);
     }
-  }, [videoActive, isScreenSharing]);
+  }, [videoActive, isScreenSharing, hasEnteredClassroom]);
 
   const toggleVideo = async () => {
     if (!canUseCamera) return;
@@ -1625,6 +2116,7 @@ export default function VirtualClassroomRoom() {
         try {
           camStream = await navigator.mediaDevices.getUserMedia({
             video: {
+              ...(selectedVideoDeviceId ? { deviceId: { ideal: selectedVideoDeviceId } } : {}),
               width: { ideal: idealWidth, max: 1280 },
               height: { ideal: idealHeight, max: 720 },
               frameRate: { ideal: maxFps, max: 24 },
@@ -1677,6 +2169,7 @@ export default function VirtualClassroomRoom() {
       toast.error("Your microphone has been muted by the host. Raise Hand to request speaking access.");
       return;
     }
+    unlockRemoteAudioPlayback();
 
     if (micActive) {
       if (localStreamRef.current) {
@@ -1697,7 +2190,12 @@ export default function VirtualClassroomRoom() {
           existingAudioTracks.forEach((track) => (track.enabled = true));
         } else {
           const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            audio: {
+              ...(selectedAudioDeviceId ? { deviceId: { ideal: selectedAudioDeviceId } } : {}),
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
           });
           const audioTrack = stream.getAudioTracks()[0];
           appendWebRtcLog("local_track_acquired", undefined, null, `audio:${audioTrack.label}`);
@@ -1888,6 +2386,7 @@ export default function VirtualClassroomRoom() {
       appendWebRtcLog("reconnection_started", targetUserId, pc, "Manual ICE restart");
       pc.restartIce();
       if (pc.signalingState === "stable") {
+        await ensureBidirectionalTransceivers(pc, getCurrentLocalMediaStream(), "offer");
         const offer = await pc.createOffer({ iceRestart: true });
         await pc.setLocalDescription(offer);
         channelRef.current.send({
@@ -1897,6 +2396,7 @@ export default function VirtualClassroomRoom() {
             fromUserId: user.id,
             toUserId: targetUserId,
             name: profileNameRef.current,
+            joinNonce: myJoinNonceRef.current,
             sdp: offer,
           },
         });
@@ -2603,6 +3103,66 @@ export default function VirtualClassroomRoom() {
     );
   }
 
+  if (!hasEnteredClassroom) {
+    return (
+      <>
+        {preJoinModalOpen ? (
+          <div className="min-h-screen flex items-center justify-center bg-background p-4">
+            <Card className="w-full max-w-md p-6 glass-card border-border/80 text-center space-y-3">
+              <Loader2 className="w-8 h-8 animate-spin text-primary mx-auto" />
+              <p className="text-sm font-semibold text-foreground">Quick Pre-Join Check</p>
+              <p className="text-xs text-muted-foreground">
+                Please answer the host&apos;s pre-join question before checking your camera &amp; mic.
+              </p>
+            </Card>
+          </div>
+        ) : (
+          <VirtualClassPreJoin
+            title={virtualClass.title}
+            subject={virtualClass.subject}
+            hostName={virtualClass.host?.name || "Verified Educator"}
+            isHost={isHost}
+            status={virtualClass.status}
+            onJoin={handlePreJoinConfirm}
+            onBack={() => navigate("/virtual-classes")}
+          />
+        )}
+        <Dialog open={preJoinModalOpen} onOpenChange={setPreJoinModalOpen}>
+          <DialogContent className="glass-card border-border/80 max-w-md">
+            <DialogHeader>
+              <DialogTitle className="text-base font-bold text-foreground">
+                Quick Pre-Join Question from Host
+              </DialogTitle>
+              <DialogDescription className="text-xs text-muted-foreground">
+                {virtualClass.pre_join_question}
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleSubmitPreJoin} className="space-y-4">
+              <Textarea
+                required
+                placeholder="Type your response..."
+                value={preJoinAnswer}
+                onChange={(e) => setPreJoinAnswer(e.target.value)}
+                className="bg-secondary/40 text-xs min-h-[80px]"
+              />
+              <DialogFooter>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={isSubmittingPreJoin || !preJoinAnswer.trim()}
+                  className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold"
+                >
+                  {isSubmittingPreJoin && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />}
+                  Submit &amp; Continue
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+  }
+
   const isLowTime = countdown?.phase === "active" && countdown.seconds <= 300;
   const sharedSlideIsImage = isImageResourceUrl(virtualClass.presentation_slides_url);
   const screenShareAvailable = isScreenShareSupported();
@@ -2971,8 +3531,66 @@ export default function VirtualClassroomRoom() {
           <div className="flex-1 min-h-0 w-full rounded-xl sm:rounded-2xl overflow-hidden bg-black/90 border border-border/40 relative flex items-center justify-center shadow-2xl">
             {/* Render one audio element per connected remote peer */}
             {remotePeers.map((peer) => (
-              <RemotePeerAudio key={`audio-${peer.userId}`} stream={peer.stream} />
+              <RemotePeerAudio
+                key={`audio-${peer.userId}`}
+                stream={peer.stream}
+                onAutoplayBlocked={() => setAudioAutoplayBlocked(true)}
+                onAutoplayPlaying={() => setAudioAutoplayBlocked(false)}
+              />
             ))}
+
+            {audioAutoplayBlocked && (
+              <button
+                type="button"
+                onClick={unlockRemoteAudioPlayback}
+                className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs px-3.5 py-2 rounded-full shadow-xl border border-amber-300"
+              >
+                <Volume2 className="w-4 h-4 animate-pulse" />
+                Tap to Enable Classroom Audio
+              </button>
+            )}
+
+            {whiteboardConfig.enabled && whiteboardVisibleLocally && user?.id && (
+              <div className="absolute inset-0 z-[25] bg-[#0b1120]">
+                <OptionalClassWhiteboard
+                  userId={user.id}
+                  isHost={isHost}
+                  config={whiteboardConfig}
+                  elements={whiteboardElements}
+                  onLocalAddElement={(el) => sendWhiteboardOp({ kind: "wb_add", element: el })}
+                  onLocalChunk={(chunk) => sendWhiteboardOp(chunk)}
+                  onLocalUndo={(id, pageIndex) => sendWhiteboardOp({ kind: "wb_remove", id, pageIndex })}
+                  onLocalRedo={(el) => sendWhiteboardOp({ kind: "wb_add", element: el })}
+                  onClearPage={(pageIndex) => sendWhiteboardOp({ kind: "wb_clear_page", pageIndex })}
+                  onUpdateConfig={handleHostUpdateWhiteboardConfig}
+                  onCloseView={() => {
+                    if (isHost) {
+                      handleHostUpdateWhiteboardConfig({ isOpen: false });
+                    } else {
+                      setWhiteboardVisibleLocally(false);
+                    }
+                  }}
+                />
+              </div>
+            )}
+
+            {whiteboardConfig.enabled && !whiteboardVisibleLocally && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  if (isHost) {
+                    handleHostUpdateWhiteboardConfig({ isOpen: true });
+                  } else {
+                    setWhiteboardVisibleLocally(true);
+                  }
+                }}
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 h-8 px-3 rounded-full text-xs gap-1.5 shadow-xl bg-emerald-600 hover:bg-emerald-500 text-white"
+              >
+                <PenTool className="w-3.5 h-3.5" />
+                Open Class Whiteboard
+              </Button>
+            )}
 
             {/* Local Video Stream / Screen Share (moves to corner tile if a remote peer is sharing screen) */}
             <video
@@ -3137,44 +3755,103 @@ export default function VirtualClassroomRoom() {
           <div className="min-h-13 shrink-0 mt-2 sm:mt-3 flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-5 py-1.5 sm:py-2 rounded-2xl bg-card/90 backdrop-blur-lg border border-border/60 shadow-lg">
             {/* Left Controls: Audio / Video / Screen Share */}
             <div className="flex items-center gap-1.5 sm:gap-2">
-              <Button
-                size="sm"
-                variant={micActive ? "default" : "secondary"}
-                onClick={toggleMic}
-                disabled={isMicMutedByHost}
-                title={
-                  isMicMutedByHost
-                    ? "Muted by host"
-                    : micActive
-                    ? "Mute microphone"
-                    : "Unmute microphone"
-                }
-                className={`h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 sm:gap-2 font-semibold text-xs ${
-                  isMicMutedByHost
-                    ? "bg-destructive/15 text-destructive border border-destructive/30 opacity-80"
-                    : micActive
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-secondary text-muted-foreground"
-                }`}
-              >
-                {micActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-                <span className="hidden md:inline">
-                  {isMicMutedByHost ? "Muted by Host" : micActive ? "Mute" : "Unmute"}
-                </span>
-              </Button>
+              <div className="flex items-center">
+                <Button
+                  size="sm"
+                  variant={micActive ? "default" : "secondary"}
+                  onClick={toggleMic}
+                  disabled={isMicMutedByHost}
+                  title={
+                    isMicMutedByHost
+                      ? "Muted by host"
+                      : micActive
+                      ? "Mute microphone"
+                      : "Unmute microphone"
+                  }
+                  className={`h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 sm:gap-2 font-semibold text-xs ${
+                    availableAudioDevices.length > 1 ? "rounded-r-none" : ""
+                  } ${
+                    isMicMutedByHost
+                      ? "bg-destructive/15 text-destructive border border-destructive/30 opacity-80"
+                      : micActive
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary text-muted-foreground"
+                  }`}
+                >
+                  {micActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                  <span className="hidden md:inline">
+                    {isMicMutedByHost ? "Muted by Host" : micActive ? "Mute" : "Unmute"}
+                  </span>
+                </Button>
+                {availableAudioDevices.length > 1 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        size="sm"
+                        variant={micActive ? "default" : "secondary"}
+                        disabled={isMicMutedByHost}
+                        title="Select microphone"
+                        className="h-10 px-1.5 rounded-l-none rounded-r-xl border-l border-white/15"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-60">
+                      {availableAudioDevices.map((d, i) => (
+                        <DropdownMenuItem
+                          key={d.deviceId || i}
+                          onClick={() => void switchAudioDevice(d.deviceId)}
+                          className={`text-xs ${d.deviceId === selectedAudioDeviceId ? "font-bold text-primary" : ""}`}
+                        >
+                          {d.label || `Microphone ${i + 1}`}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+              </div>
 
-              <Button
-                size="sm"
-                variant={videoActive ? "default" : "secondary"}
-                onClick={toggleVideo}
-                title={videoActive ? "Turn off camera" : "Turn on camera"}
-                className={`h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 sm:gap-2 font-semibold text-xs ${
-                  videoActive ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"
-                }`}
-              >
-                {videoActive ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
-                <span className="hidden md:inline">{videoActive ? "Stop Video" : "Start Video"}</span>
-              </Button>
+              <div className="flex items-center">
+                <Button
+                  size="sm"
+                  variant={videoActive ? "default" : "secondary"}
+                  onClick={toggleVideo}
+                  title={videoActive ? "Turn off camera" : "Turn on camera"}
+                  className={`h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 sm:gap-2 font-semibold text-xs ${
+                    availableVideoDevices.length > 1 ? "rounded-r-none" : ""
+                  } ${
+                    videoActive ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"
+                  }`}
+                >
+                  {videoActive ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
+                  <span className="hidden md:inline">{videoActive ? "Stop Video" : "Start Video"}</span>
+                </Button>
+                {availableVideoDevices.length > 1 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        size="sm"
+                        variant={videoActive ? "default" : "secondary"}
+                        title="Select camera"
+                        className="h-10 px-1.5 rounded-l-none rounded-r-xl border-l border-white/15"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-60">
+                      {availableVideoDevices.map((d, i) => (
+                        <DropdownMenuItem
+                          key={d.deviceId || i}
+                          onClick={() => void switchVideoDevice(d.deviceId)}
+                          className={`text-xs ${d.deviceId === selectedVideoDeviceId ? "font-bold text-primary" : ""}`}
+                        >
+                          {d.label || `Camera ${i + 1}`}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+              </div>
 
               {/* Share Screen button (with Mobile Photo Share menu when browser lacks getDisplayMedia) */}
               {screenShareAvailable ? (
@@ -3234,6 +3911,98 @@ export default function VirtualClassroomRoom() {
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
+              )}
+
+              {/* Optional Host-Controlled Whiteboard Toggle */}
+              {isHost ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="sm"
+                      variant={whiteboardConfig.enabled ? "default" : "outline"}
+                      title="Optional Collaborative Whiteboard"
+                      className={`h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 text-xs border-border/60 ${
+                        whiteboardConfig.enabled ? "bg-emerald-600 hover:bg-emerald-500 text-white" : ""
+                      }`}
+                    >
+                      <PenTool className="w-4 h-4" />
+                      <span className="hidden md:inline">
+                        {whiteboardConfig.enabled ? "Whiteboard" : "Enable Board"}
+                      </span>
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-56">
+                    {!whiteboardConfig.enabled ? (
+                      <DropdownMenuItem
+                        onClick={() => handleHostUpdateWhiteboardConfig({ enabled: true, isOpen: true })}
+                        className="gap-2 text-xs font-semibold text-emerald-500"
+                      >
+                        <PenTool className="w-3.5 h-3.5" />
+                        Enable &amp; Open Whiteboard
+                      </DropdownMenuItem>
+                    ) : (
+                      <>
+                        <DropdownMenuItem
+                          onClick={() =>
+                            handleHostUpdateWhiteboardConfig({ isOpen: !whiteboardConfig.isOpen })
+                          }
+                          className="gap-2 text-xs"
+                        >
+                          <PenTool className="w-3.5 h-3.5" />
+                          {whiteboardConfig.isOpen ? "Hide Board (Keep Notes)" : "Show Board to Class"}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onClick={() =>
+                            handleHostUpdateWhiteboardConfig({ drawMode: "host_only" })
+                          }
+                          className={`text-xs ${whiteboardConfig.drawMode === "host_only" ? "font-bold text-primary" : ""}`}
+                        >
+                          Permission: Host Draws Only
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() =>
+                            handleHostUpdateWhiteboardConfig({ drawMode: "all" })
+                          }
+                          className={`text-xs ${whiteboardConfig.drawMode === "all" ? "font-bold text-primary" : ""}`}
+                        >
+                          Permission: Everyone Can Draw
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() =>
+                            handleHostUpdateWhiteboardConfig({ drawMode: "custom" })
+                          }
+                          className={`text-xs ${whiteboardConfig.drawMode === "custom" ? "font-bold text-primary" : ""}`}
+                        >
+                          Permission: Selected Students
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onClick={() => handleHostUpdateWhiteboardConfig({ enabled: false, isOpen: false })}
+                          className="gap-2 text-xs text-destructive"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          Disable Whiteboard
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : (
+                whiteboardConfig.enabled && (
+                  <Button
+                    size="sm"
+                    variant={whiteboardVisibleLocally ? "default" : "outline"}
+                    onClick={() => setWhiteboardVisibleLocally((v) => !v)}
+                    title={whiteboardVisibleLocally ? "Switch to Video Stage" : "View Class Whiteboard"}
+                    className="h-10 px-2.5 sm:px-3.5 rounded-xl gap-1.5 text-xs border-border/60"
+                  >
+                    <PenTool className="w-4 h-4" />
+                    <span className="hidden md:inline">
+                      {whiteboardVisibleLocally ? "Video Stage" : "Whiteboard"}
+                    </span>
+                  </Button>
+                )
               )}
 
               {/* Attendee Raise Hand */}
@@ -3760,6 +4529,36 @@ export default function VirtualClassroomRoom() {
                             {isScreenBlocked ? "Allow Screen" : "Block Screen"}
                           </Button>
 
+                          {isHost && whiteboardConfig.enabled && (
+                            <Button
+                              size="sm"
+                              variant={
+                                whiteboardConfig.drawMode === "all" ||
+                                whiteboardConfig.allowedUserIds.includes(p.userId)
+                                  ? "default"
+                                  : "outline"
+                              }
+                              onClick={() => {
+                                const hasAccess = whiteboardConfig.allowedUserIds.includes(p.userId);
+                                const nextIds = hasAccess
+                                  ? whiteboardConfig.allowedUserIds.filter((id) => id !== p.userId)
+                                  : [...whiteboardConfig.allowedUserIds, p.userId];
+                                handleHostUpdateWhiteboardConfig({
+                                  drawMode: "custom",
+                                  allowedUserIds: nextIds,
+                                });
+                              }}
+                              className="h-6 px-2 text-[10px] gap-1"
+                            >
+                              <PenTool className="w-3 h-3" />
+                              {whiteboardConfig.drawMode === "all"
+                                ? "All Draw"
+                                : whiteboardConfig.allowedUserIds.includes(p.userId)
+                                ? "Revoke Draw"
+                                : "Allow Draw"}
+                            </Button>
+                          )}
+
                           {(connState === "failed" || connState === "disconnected") && (
                             <Button
                               size="sm"
@@ -4018,7 +4817,14 @@ export default function VirtualClassroomRoom() {
                           <div>Video Pkts (Tx/Rx): <strong className="text-foreground">{st.videoPacketsSent}/{st.videoPacketsReceived}</strong></div>
                           <div>FPS / Enc / Dec / Drop: <strong className="text-foreground">{st.framesPerSecond ?? "-"}/{st.framesEncoded ?? "-"}/{st.framesDecoded ?? "-"}/{st.framesDropped ?? 0}</strong></div>
                           <div>Remote Tracks (A/V): <strong className="text-foreground">{st.remoteAudioState} / {st.remoteVideoState}</strong></div>
+                          <div>SDP Audio Dir (want/cur): <strong className="text-foreground">{st.audioDirection ?? "-"}/{st.audioCurrentDirection ?? "-"}</strong></div>
+                          <div>SDP Video Dir (want/cur): <strong className="text-foreground">{st.videoDirection ?? "-"}/{st.videoCurrentDirection ?? "-"}</strong></div>
                         </div>
+                        {st.diagnosticHint && (
+                          <div className="rounded bg-muted/40 px-2 py-1 text-[11px] font-medium text-foreground">
+                            {st.diagnosticHint}
+                          </div>
+                        )}
                       </Card>
                     ))}
                   </div>

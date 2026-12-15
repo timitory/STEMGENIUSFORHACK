@@ -415,7 +415,7 @@ export function ImageAnnotationEditor({
               size="sm"
               type="button"
               variant="outline"
-              className="h-7 px-2 text-xs gap-1 ml-auto"
+              className="h-7 px-2 text-xs gap-1 sm:ml-auto"
               onClick={() => setPreviewExamMode((v) => !v)}
             >
               {previewExamMode ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
@@ -426,7 +426,8 @@ export function ImageAnnotationEditor({
 
         <CardContent className="space-y-3">
           <div
-            className="relative w-full h-[380px] md:h-[460px] rounded-xl border bg-slate-950 overflow-hidden flex items-center justify-center select-none"
+            className="relative w-full h-[300px] sm:h-[380px] md:h-[460px] rounded-xl border bg-slate-950 overflow-hidden flex items-center justify-center select-none"
+            style={{ touchAction: toolMode === "pan" ? "none" : "manipulation" }}
             onMouseDown={(e) => {
               if (toolMode === "pan") setDraggingPan({ x: e.clientX - pan.x, y: e.clientY - pan.y });
             }}
@@ -435,6 +436,17 @@ export function ImageAnnotationEditor({
             }}
             onMouseUp={() => setDraggingPan(null)}
             onMouseLeave={() => setDraggingPan(null)}
+            onTouchStart={(e) => {
+              if (toolMode === "pan" && e.touches.length === 1) {
+                setDraggingPan({ x: e.touches[0].clientX - pan.x, y: e.touches[0].clientY - pan.y });
+              }
+            }}
+            onTouchMove={(e) => {
+              if (toolMode === "pan" && draggingPan && e.touches.length === 1) {
+                setPan({ x: e.touches[0].clientX - draggingPan.x, y: e.touches[0].clientY - draggingPan.y });
+              }
+            }}
+            onTouchEnd={() => setDraggingPan(null)}
           >
             <div
               ref={stageRef}

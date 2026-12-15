@@ -279,7 +279,7 @@ export default function VivaVoceSimulator() {
                 return (
                   <div key={idx} className={`flex ${isStudent ? "justify-end" : "justify-start"}`}>
                     <div
-                      className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
+                      className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-3.5 sm:px-4 py-2.5 text-xs sm:text-sm break-words ${
                         isStudent
                           ? "bg-primary text-primary-foreground rounded-br-sm"
                           : "bg-amber-500/10 border border-amber-500/30 text-foreground rounded-bl-sm"

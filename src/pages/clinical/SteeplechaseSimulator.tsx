@@ -325,7 +325,7 @@ export default function SteeplechaseSimulator() {
           onFinishExam={() => void handleSubmitExam()}
         />
 
-        <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
+        <main className="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-5 overflow-x-hidden">
           {/* Station Meta & Progress Pills */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -338,8 +338,8 @@ export default function SteeplechaseSimulator() {
             <span className="text-xs text-muted-foreground font-mono">{currentStation.max_marks} marks</span>
           </div>
 
-          {/* Station Navigation Bar */}
-          <div className="flex flex-wrap gap-1.5">
+          {/* Station Navigation Bar (horizontally scrollable on narrow phones, wraps on desktop) */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible">
             {bundle.stations.map((s, idx) => {
               const answered = Boolean(
                 draftResponses[s.id] && Object.keys(draftResponses[s.id]).length > 0
@@ -523,7 +523,7 @@ export default function SteeplechaseSimulator() {
                 </Select>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="space-y-1.5">
                   <Label className="text-xs">Difficulty</Label>
                   <Select value={difficulty} onValueChange={setDifficulty}>
