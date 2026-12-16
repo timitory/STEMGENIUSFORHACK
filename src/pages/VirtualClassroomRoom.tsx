@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -27,7 +27,7 @@ import {
   HelpCircle, Users, LogOut, Radio, ThumbsUp, Send, CheckCircle2,
   AlertCircle, Sparkles, Loader2, Volume2, Maximize2, ShieldCheck,
   Disc, Info, ChevronRight, X, Lock, KeyRound, FileUp, Download, Square, ScreenShare,
-  Clock, RefreshCw, Image as ImageIcon, PlusCircle, Wifi, MoreVertical, Bell, ChevronDown, PenTool
+  Clock, RefreshCw, Image as ImageIcon, PlusCircle, Wifi, MoreVertical, Bell, ChevronDown, PenTool, Copy, Check
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -124,11 +124,13 @@ function streamHasLiveVideo(stream: MediaStream | null | undefined): boolean {
 function RemotePeerTile({
   peer,
   isSpeaking,
+  isHandRaised,
   onEnlarge,
   compact = false,
 }: {
   peer: { userId: string; name: string; stream: MediaStream; isHost?: boolean; hasVideo?: boolean; isScreenSharing?: boolean };
   isSpeaking?: boolean;
+  isHandRaised?: boolean;
   onEnlarge?: () => void;
   compact?: boolean;
 }) {
@@ -189,6 +191,15 @@ function RemotePeerTile({
           <div className="w-10 h-10 rounded-full bg-primary/30 flex items-center justify-center text-primary font-bold text-sm">
             {peer.name.charAt(0).toUpperCase()}
           </div>
+        </div>
+      )}
+      {isHandRaised && (
+        <div
+          className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-bold text-[9px] shadow-md animate-pulse"
+          title={`${peer.name} raised hand`}
+        >
+          <Hand className="w-2.5 h-2.5" />
+          {!compact && <span>Hand</span>}
         </div>
       )}
       {hasVideo && onEnlarge && (
@@ -388,7 +399,9 @@ export default function VirtualClassroomRoom() {
     micActive: boolean;
     videoActive: boolean;
     isScreenSharing: boolean;
+    handRaised?: boolean;
   }>>([]);
+  const [linkCopiedInRoom, setLinkCopiedInRoom] = useState(false);
 
   // WebRTC Mesh Peer Connections & Remote Streams
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
@@ -423,6 +436,7 @@ export default function VirtualClassroomRoom() {
   const channelRef = useRef<any>(null);
   const profileNameRef = useRef<string>("Participant");
   const canSpeakRef = useRef<boolean>(false);
+  const handRaisedRef = useRef<boolean>(false);
   const isHostRef = useRef<boolean>(false);
   const peakParticipantsRef = useRef<number>(0);
   const mediaStateRef = useRef<{ micActive: boolean; videoActive: boolean; isScreenSharing: boolean }>({
@@ -446,6 +460,30 @@ export default function VirtualClassroomRoom() {
   whiteboardConfigRef.current = whiteboardConfig;
   const whiteboardElementsRef = useRef(whiteboardElements);
   whiteboardElementsRef.current = whiteboardElements;
+  const whiteboardCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const whiteboardCaptureStreamRef = useRef<MediaStream | null>(null);
+  const [, setWhiteboardCaptureVersion] = useState(0);
+
+  const handleWhiteboardCanvasReady = useCallback((canvas: HTMLCanvasElement | null) => {
+    whiteboardCanvasRef.current = canvas;
+    if (canvas && typeof canvas.captureStream === "function") {
+      try {
+        whiteboardCaptureStreamRef.current?.getTracks().forEach((t) => t.stop());
+      } catch {
+        // ignore stop errors
+      }
+      whiteboardCaptureStreamRef.current = canvas.captureStream(24);
+      setWhiteboardCaptureVersion((v) => v + 1);
+    } else {
+      try {
+        whiteboardCaptureStreamRef.current?.getTracks().forEach((t) => t.stop());
+      } catch {
+        // ignore stop errors
+      }
+      whiteboardCaptureStreamRef.current = null;
+      setWhiteboardCaptureVersion((v) => v + 1);
+    }
+  }, []);
 
   const applyWhiteboardMessage = (msg: WhiteboardOpMessage) => {
     if (msg.kind === "wb_chunk") {
@@ -553,6 +591,10 @@ export default function VirtualClassroomRoom() {
   }, [canSpeak]);
 
   useEffect(() => {
+    handRaisedRef.current = handRaised;
+  }, [handRaised]);
+
+  useEffect(() => {
     isHostRef.current = isHost;
   }, [isHost]);
 
@@ -566,10 +608,11 @@ export default function VirtualClassroomRoom() {
         micActive,
         videoActive,
         isScreenSharing,
+        handRaised,
         joinedAt: new Date().toISOString(),
       }).catch(() => {});
     }
-  }, [micActive, videoActive, isScreenSharing, user?.id]);
+  }, [micActive, videoActive, isScreenSharing, handRaised, user?.id]);
 
   useEffect(() => {
     if (virtualClass?.peak_participants) {
@@ -728,11 +771,9 @@ export default function VirtualClassroomRoom() {
       const qa = await fetchClassQA(cls.id);
       setQaItems(qa);
 
-      // If host, load hand raise queue
-      if (isUserHost) {
-        const raises = await fetchHandRaises(cls.id);
-        setHandRaises(raises);
-      }
+      // Load live hand raise queue for all participants and host
+      const raises = await fetchHandRaises(cls.id);
+      setHandRaises(raises);
 
       // Initial chat welcome
       setMessages([
@@ -1774,6 +1815,7 @@ export default function VirtualClassroomRoom() {
               micActive: Boolean(latest.micActive),
               videoActive: Boolean(latest.videoActive),
               isScreenSharing: Boolean(latest.isScreenSharing),
+              handRaised: Boolean(latest.handRaised),
             });
           });
           setPresenceParticipants(roster);
@@ -1944,10 +1986,11 @@ export default function VirtualClassroomRoom() {
         .on("broadcast", { event: "new_message" }, ({ payload }) => {
           setMessages((prev) => [...prev, payload]);
         })
-        .on("broadcast", { event: "hand_raise_updated" }, async () => {
-          if (isHostRef.current) {
-            const updated = await fetchHandRaises(classId);
-            setHandRaises(updated);
+        .on("broadcast", { event: "hand_raise_updated" }, async ({ payload }) => {
+          const updated = await fetchHandRaises(classId);
+          setHandRaises(updated);
+          if (payload?.userId && payload.userId !== userId && payload.isRaised) {
+            toast.info(`${payload.userName || "A participant"} raised their hand`);
           }
         })
         .on("broadcast", { event: "hand_raise_status" }, ({ payload }) => {
@@ -1960,7 +2003,12 @@ export default function VirtualClassroomRoom() {
             } else {
               setCanSpeak(false);
               setMicActive(false);
-              toast.info("Speaking permission ended by host.");
+              if (payload.dismissed) {
+                setHandRaised(false);
+                toast.info("Hand raise cleared by host.");
+              } else {
+                toast.info("Speaking permission ended by host.");
+              }
             }
           }
         })
@@ -1982,6 +2030,7 @@ export default function VirtualClassroomRoom() {
               micActive: mediaStateRef.current.micActive,
               videoActive: mediaStateRef.current.videoActive,
               isScreenSharing: mediaStateRef.current.isScreenSharing,
+              handRaised: handRaisedRef.current,
               joinedAt: new Date().toISOString(),
             });
             // Announce peer join to trigger deterministic WebRTC negotiation
@@ -2490,16 +2539,23 @@ export default function VirtualClassroomRoom() {
       const isNowRaised = await toggleRaiseHand(virtualClass.id, user.id, handRaised);
       setHandRaised(isNowRaised);
       if (isNowRaised) {
-        toast.success("Hand raised! You are in the speaker queue.");
+        toast.success("Hand raised! Visible to the host and everyone in class.");
       } else {
         toast.info("Hand lowered.");
       }
 
-      // Broadcast update to host
+      const updated = await fetchHandRaises(virtualClass.id);
+      setHandRaises(updated);
+
+      // Broadcast update to host AND all participants
       channelRef.current?.send({
         type: "broadcast",
         event: "hand_raise_updated",
-        payload: { userId: user.id },
+        payload: {
+          userId: user.id,
+          userName: profile?.name || "Participant",
+          isRaised: isNowRaised,
+        },
       });
     } catch {
       toast.error("Failed to update hand raise");
@@ -2528,10 +2584,21 @@ export default function VirtualClassroomRoom() {
     }
   };
 
-  const handleDismissSpeaker = async (raiseId: string) => {
+  const handleDismissSpeaker = async (raise: ClassHandRaise) => {
+    if (!virtualClass) return;
     try {
-      await removeHandRaise(raiseId);
-      setHandRaises((prev) => prev.filter((r) => r.id !== raiseId));
+      await removeHandRaise(raise.id);
+      setHandRaises((prev) => prev.filter((r) => r.id !== raise.id));
+      channelRef.current?.send({
+        type: "broadcast",
+        event: "hand_raise_updated",
+        payload: { userId: raise.user_id, isRaised: false },
+      });
+      channelRef.current?.send({
+        type: "broadcast",
+        event: "hand_raise_status",
+        payload: { userId: raise.user_id, isApproved: false, dismissed: true },
+      });
     } catch {
       toast.error("Failed to dismiss speaker");
     }
@@ -2635,7 +2702,13 @@ export default function VirtualClassroomRoom() {
     ? remotePeers.filter((p) => p.userId !== stageRemotePeer.userId)
     : remotePeers;
 
-  const activeStageStream: MediaStream | null = remoteScreenSharePeer
+  const isWhiteboardActiveOnStage = Boolean(
+    whiteboardConfig.enabled && whiteboardVisibleLocally && whiteboardCaptureStreamRef.current
+  );
+
+  const activeStageStream: MediaStream | null = isWhiteboardActiveOnStage
+    ? whiteboardCaptureStreamRef.current
+    : remoteScreenSharePeer
     ? remoteScreenSharePeer.stream
     : localPresenting
     ? isScreenSharing
@@ -2645,7 +2718,9 @@ export default function VirtualClassroomRoom() {
     ? stageRemotePeer.stream
     : null;
 
-  const activeStageTitle = remoteScreenSharePeer
+  const activeStageTitle = isWhiteboardActiveOnStage
+    ? `${virtualClass?.title || "Class"} — Whiteboard (Slide ${whiteboardConfig.activePage + 1})`
+    : remoteScreenSharePeer
     ? `${remoteScreenSharePeer.name}'s Shared Screen`
     : localPresenting
     ? isScreenSharing
@@ -2706,7 +2781,7 @@ export default function VirtualClassroomRoom() {
       if (compositeStream.getTracks().length === 0) {
         controller.stop();
         dynamicRecorderRef.current = null;
-        toast.error("Please turn on your camera, microphone, or screen share before recording.");
+        toast.error("Please turn on your camera, microphone, screen share, or whiteboard before recording.");
         return;
       }
 
@@ -3168,6 +3243,35 @@ export default function VirtualClassroomRoom() {
   const screenShareAvailable = isScreenShareSupported();
   const unreadQaCount = qaItems.filter((q) => !q.is_answered).length;
 
+  const raisedHandUserIds = new Set<string>([
+    ...handRaises.map((r) => r.user_id),
+    ...presenceParticipants.filter((p) => p.handRaised).map((p) => p.userId),
+    ...(handRaised && user?.id ? [user.id] : []),
+  ]);
+
+  const raisedHandList = Array.from(raisedHandUserIds).map((uid) => {
+    const fromRaise = handRaises.find((r) => r.user_id === uid)?.user?.name;
+    const fromPresence = presenceParticipants.find((p) => p.userId === uid)?.name;
+    const fromPeer = remotePeers.find((rp) => rp.userId === uid)?.name;
+    return {
+      userId: uid,
+      name: uid === user?.id ? (profile?.name || "You") : (fromRaise || fromPresence || fromPeer || "Participant"),
+    };
+  });
+
+  const handleCopyInviteLink = async () => {
+    if (!virtualClass?.room_id) return;
+    const inviteUrl = `${window.location.origin}/virtual-classes/room/${virtualClass.room_id}`;
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      setLinkCopiedInRoom(true);
+      toast.success("Meeting invite link copied to clipboard!");
+      setTimeout(() => setLinkCopiedInRoom(false), 2500);
+    } catch {
+      toast.info(`Share link: ${inviteUrl}`);
+    }
+  };
+
   const openInteractiveTab = (tab: "chat" | "qa" | "participants" | "queue") => {
     setActiveTab(tab);
     setMobilePanelOpen(true);
@@ -3246,6 +3350,23 @@ export default function VirtualClassroomRoom() {
               </span>
             </div>
           )}
+
+          {/* Copy Shareable Invite Link */}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void handleCopyInviteLink()}
+            className="h-7 sm:h-8 px-2 text-[11px] gap-1 border-border/60"
+            title="Copy meeting invite link"
+          >
+            {linkCopiedInRoom ? (
+              <Check className="w-3 h-3 text-emerald-400" />
+            ) : (
+              <Copy className="w-3 h-3" />
+            )}
+            <span className="hidden md:inline">{linkCopiedInRoom ? "Copied" : "Copy Link"}</span>
+          </Button>
 
           {/* Compact REC indicator on mobile/tablet when recording */}
           {isRecording && (
@@ -3563,6 +3684,7 @@ export default function VirtualClassroomRoom() {
                   onLocalRedo={(el) => sendWhiteboardOp({ kind: "wb_add", element: el })}
                   onClearPage={(pageIndex) => sendWhiteboardOp({ kind: "wb_clear_page", pageIndex })}
                   onUpdateConfig={handleHostUpdateWhiteboardConfig}
+                  onCanvasReady={handleWhiteboardCanvasReady}
                   onCloseView={() => {
                     if (isHost) {
                       handleHostUpdateWhiteboardConfig({ isOpen: false });
@@ -3590,6 +3712,26 @@ export default function VirtualClassroomRoom() {
                 <PenTool className="w-3.5 h-3.5" />
                 Open Class Whiteboard
               </Button>
+            )}
+
+            {/* Live Raised Hands Banner visible to Host & ALL Participants */}
+            {raisedHandList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isHost) openInteractiveTab("queue");
+                  else openInteractiveTab("participants");
+                }}
+                className="absolute top-2.5 right-2.5 sm:top-4 sm:right-4 z-30 flex items-center gap-1.5 bg-amber-500/95 hover:bg-amber-500 text-slate-950 font-bold text-[11px] sm:text-xs px-2.5 py-1 rounded-full shadow-lg border border-amber-200 max-w-[72%] truncate"
+                title="Participants with raised hands"
+              >
+                <Hand className="w-3.5 h-3.5 shrink-0 animate-bounce" />
+                <span className="truncate">
+                  {raisedHandList.length === 1
+                    ? `${raisedHandList[0].name} raised hand`
+                    : `${raisedHandList.length} Raised Hands: ${raisedHandList.map((r) => r.name).join(", ")}`}
+                </span>
+              </button>
             )}
 
             {/* Local Video Stream / Screen Share (moves to corner tile if a remote peer is sharing screen) */}
@@ -3715,6 +3857,7 @@ export default function VirtualClassroomRoom() {
                     key={peer.userId}
                     peer={peer}
                     isSpeaking={speakingUserIds.has(peer.userId)}
+                    isHandRaised={raisedHandUserIds.has(peer.userId)}
                     onEnlarge={() =>
                       setLightboxContent({
                         type: "stream",
@@ -3738,6 +3881,7 @@ export default function VirtualClassroomRoom() {
                   peer={peer}
                   compact
                   isSpeaking={speakingUserIds.has(peer.userId)}
+                  isHandRaised={raisedHandUserIds.has(peer.userId)}
                   onEnlarge={() =>
                     setLightboxContent({
                       type: "stream",
@@ -4466,6 +4610,12 @@ export default function VirtualClassroomRoom() {
                                   HOST
                                 </Badge>
                               )}
+                              {raisedHandUserIds.has(p.userId) && (
+                                <Badge className="bg-amber-500/20 text-amber-300 border-amber-500/40 text-[9px] py-0 px-1.5 gap-0.5 animate-pulse">
+                                  <Hand className="w-2.5 h-2.5" />
+                                  Raised
+                                </Badge>
+                              )}
                             </div>
                             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
                               <span
@@ -4634,7 +4784,7 @@ export default function VirtualClassroomRoom() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => handleDismissSpeaker(raise.id)}
+                        onClick={() => handleDismissSpeaker(raise)}
                         className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
                       >
                         <X className="w-3.5 h-3.5" />
