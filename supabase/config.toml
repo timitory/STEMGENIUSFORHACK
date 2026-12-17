@@ -56,3 +56,15 @@ verify_jwt = false
 
 [functions.clinical-ai-examiner]
 verify_jwt = false
+
+[functions.seller-kyc-verify]
+verify_jwt = false
+
+[functions.marketplace-webhook]
+verify_jwt = false
+
+[functions.send-marketplace-notification]
+verify_jwt = false
+
+[functions.marketplace-escrow-ops]
+verify_jwt = false

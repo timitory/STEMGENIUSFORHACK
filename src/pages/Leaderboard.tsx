@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import heroLeaderboardImg from "@/assets/hero-leaderboard.jpg";
 import { PageHeroBanner } from "@/components/PageHeroBanner";
 import { useNavigate } from "react-router-dom";
@@ -6,7 +6,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Trophy, Medal, Award, ArrowLeft, Target, Flame, Crown, TrendingUp, Users, Loader2 } from "lucide-react";
+import { Trophy, Medal, Award, ArrowLeft, Target, Flame, Crown, Users, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
 interface LeaderboardEntry {
@@ -27,37 +27,56 @@ interface LeaderboardEntry {
 export default function Leaderboard() {
   const navigate = useNavigate();
   const [leaders, setLeaders] = useState<LeaderboardEntry[]>([]);
+  const [totalPlayers, setTotalPlayers] = useState(0);
+  const [myFallbackEntry, setMyFallbackEntry] = useState<{ entry: LeaderboardEntry; rank: number } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "math" | "science" | "technology" | "engineering">("all");
 
-  useEffect(() => {
-    fetchLeaderboard();
-    checkAuth();
-  }, []);
-
-  const checkAuth = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (user) setCurrentUserId(user.id);
-  };
-
-  const fetchLeaderboard = async () => {
+  const fetchLeaderboard = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setIsRefreshing(true);
     try {
-      const { data: scores, error: scoresError } = await supabase
-        .from("leaderboard_scores")
-        .select("*")
-        .order("total_score", { ascending: false })
-        .limit(50);
+      const [{ data: { user } }, scoresRes, countRes] = await Promise.all([
+        supabase.auth.getUser(),
+        supabase
+          .from("leaderboard_scores")
+          .select("*")
+          .order("total_score", { ascending: false })
+          .limit(50),
+        supabase
+          .from("leaderboard_scores")
+          .select("*", { count: "exact", head: true }),
+      ]);
 
-      if (scoresError) throw scoresError;
+      const activeUid = user?.id || null;
+      if (activeUid) setCurrentUserId(activeUid);
+      setTotalPlayers(countRes.count || (scoresRes.data?.length ?? 0));
 
-      if (!scores || scores.length === 0) {
+      const scores = scoresRes.data || [];
+      if (scoresRes.error) throw scoresRes.error;
+
+      if (scores.length === 0) {
         setLeaders([]);
+        setMyFallbackEntry(null);
         setIsLoading(false);
         return;
       }
 
-      const userIds = scores.map(s => s.user_id);
+      const inTop = activeUid ? scores.some((s) => s.user_id === activeUid) : false;
+      let extraUserScore: any = null;
+      if (activeUid && !inTop) {
+        const { data: ownScore } = await supabase
+          .from("leaderboard_scores")
+          .select("*")
+          .eq("user_id", activeUid)
+          .maybeSingle();
+        extraUserScore = ownScore;
+      }
+
+      const userIds = Array.from(
+        new Set([...scores.map((s) => s.user_id), ...(extraUserScore ? [extraUserScore.user_id] : [])])
+      );
       const { data: profiles, error: profilesError } = await supabase
         .from("profiles")
         .select("id, name")
@@ -65,12 +84,11 @@ export default function Leaderboard() {
 
       if (profilesError) throw profilesError;
 
-      const profileMap = new Map(profiles?.map(p => [p.id, p.name]) || []);
-
-      const formattedData: LeaderboardEntry[] = scores.map((score) => ({
+      const profileMap = new Map(profiles?.map((p) => [p.id, p.name]) || []);
+      const toEntry = (score: any): LeaderboardEntry => ({
         id: score.id,
         user_id: score.user_id,
-        name: profileMap.get(score.user_id) || "Unknown User",
+        name: profileMap.get(score.user_id) || "STEM Learner",
         total_score: score.total_score || 0,
         total_quizzes: score.total_quizzes || 0,
         total_correct: score.total_correct || 0,
@@ -79,19 +97,51 @@ export default function Leaderboard() {
         science_score: score.science_score || 0,
         technology_score: score.technology_score || 0,
         engineering_score: score.engineering_score || 0,
-        accuracy: score.total_questions_attempted > 0 
-          ? Math.round((score.total_correct / score.total_questions_attempted) * 100) 
-          : 0
-      }));
+        accuracy:
+          score.total_questions_attempted > 0
+            ? Math.round((score.total_correct / score.total_questions_attempted) * 100)
+            : 0,
+      });
 
-      setLeaders(formattedData);
+      setLeaders(scores.map(toEntry));
+
+      if (extraUserScore) {
+        const { count: higherCount } = await supabase
+          .from("leaderboard_scores")
+          .select("*", { count: "exact", head: true })
+          .gt("total_score", extraUserScore.total_score || 0);
+        setMyFallbackEntry({
+          entry: toEntry(extraUserScore),
+          rank: (higherCount || 0) + 1,
+        });
+      } else {
+        setMyFallbackEntry(null);
+      }
     } catch (error: any) {
       console.error("Error fetching leaderboard:", error);
       toast.error("Failed to load leaderboard");
     } finally {
       setIsLoading(false);
+      setIsRefreshing(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchLeaderboard();
+    const channel = supabase
+      .channel("leaderboard-live-updates")
+      .on("postgres_changes", { event: "*", schema: "public", table: "leaderboard_scores" }, () => {
+        fetchLeaderboard();
+      })
+      .subscribe();
+
+    const handleFocus = () => { fetchLeaderboard(); };
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      supabase.removeChannel(channel);
+    };
+  }, [fetchLeaderboard]);
 
   const sortedLeaders = [...leaders].sort((a, b) => {
     if (filter === "all") return b.total_score - a.total_score;
@@ -99,8 +149,9 @@ export default function Leaderboard() {
     return (b[key] as number) - (a[key] as number);
   });
 
-  const currentUserRank = sortedLeaders.findIndex(l => l.user_id === currentUserId) + 1;
-  const currentUserEntry = sortedLeaders.find(l => l.user_id === currentUserId);
+  const foundRankIdx = sortedLeaders.findIndex(l => l.user_id === currentUserId);
+  const currentUserRank = foundRankIdx >= 0 ? foundRankIdx + 1 : (myFallbackEntry?.rank || 0);
+  const currentUserEntry = (foundRankIdx >= 0 ? sortedLeaders[foundRankIdx] : null) || myFallbackEntry?.entry || null;
 
   const getRankDisplay = (rank: number) => {
     if (rank === 1) return <div className="w-8 h-8 rounded-lg bg-accent/20 flex items-center justify-center"><Crown className="w-4 h-4 text-accent" /></div>;
@@ -140,10 +191,22 @@ export default function Leaderboard() {
             <Trophy className="w-4 h-4 text-primary" />
             <h1 className="text-sm font-bold text-foreground">Leaderboard</h1>
           </div>
-          <Badge className="ml-auto bg-secondary text-muted-foreground border-border/50 text-[10px]">
-            <Users className="w-3 h-3 mr-1" />
-            {leaders.length} players
-          </Badge>
+          <div className="ml-auto flex items-center gap-2">
+            <Badge className="bg-secondary text-muted-foreground border-border/50 text-[10px]">
+              <Users className="w-3 h-3 mr-1" />
+              {totalPlayers || leaders.length} players
+            </Badge>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={() => fetchLeaderboard(true)}
+              title="Refresh leaderboard"
+              disabled={isRefreshing}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+            </Button>
+          </div>
         </div>
       </header>
 

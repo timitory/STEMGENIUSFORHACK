@@ -826,11 +826,14 @@ export default function TutoringRoom() {
     if (!booking || !isTutor || isExtendingSession) return;
     setIsExtendingSession(true);
     try {
-      const baseEndMs = booking.scheduled_end
+      const nowSyncedMs = getSyncedNowMs(serverOffsetMs);
+      const rawEndMs = booking.scheduled_end
         ? new Date(booking.scheduled_end).getTime()
         : new Date(booking.scheduled_start).getTime() + (booking.duration_minutes || 60) * 60_000;
+      const baseEndMs = Math.max(rawEndMs, nowSyncedMs);
       const newEndIso = new Date(baseEndMs + addedMinutes * 60_000).toISOString();
       const newDuration = (booking.duration_minutes || 60) + addedMinutes;
+      autoCompletedRef.current = false;
 
       const { error } = await supabase
         .from("tutor_bookings")

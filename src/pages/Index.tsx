@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import dashboardHeroImg from "@/assets/dashboard-hero-main.jpg";
 import challengesBgImg from "@/assets/dashboard-challenges-bg.jpg";
@@ -25,7 +25,7 @@ export default function Index() {
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
   const [aiDialogType, setAiDialogType] = useState<"homework" | "tutor">("tutor");
   const [aiDialogTitle, setAiDialogTitle] = useState("");
-  const [stats, setStats] = useState({ quizzes: 0, streak: 0 });
+  const [stats, setStats] = useState({ quizzes: 0, streak: 0, liveRank: 0, totalRanked: 0 });
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
@@ -39,22 +39,39 @@ export default function Index() {
     return () => subscription.unsubscribe();
   }, [navigate]);
 
-  useEffect(() => { if (user) loadProfile(); }, [user]);
-
-  const loadProfile = async () => {
+  const loadProfile = useCallback(async () => {
+    if (!user) return;
     try {
-      const [profileRes, leaderboardRes, roleRes] = await Promise.all([
+      const [profileRes, leaderboardRes, rankedCountRes, roleRes] = await Promise.all([
         supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
-        supabase.from("leaderboard_scores").select("total_quizzes, current_streak, best_streak").eq("user_id", user.id).maybeSingle(),
+        supabase.from("leaderboard_scores").select("total_quizzes, current_streak, best_streak, total_score").eq("user_id", user.id).maybeSingle(),
+        supabase.from("leaderboard_scores").select("*", { count: "exact", head: true }),
         supabase.from("user_roles").select("role").eq("user_id", user.id),
       ]);
       if (profileRes.error) throw profileRes.error;
       setProfile(profileRes.data);
+      let computedRank = profileRes.data?.rank || 0;
       if (leaderboardRes.data) {
+        const myScore = leaderboardRes.data.total_score || 0;
+        const { count: higherCount } = await supabase
+          .from("leaderboard_scores")
+          .select("*", { count: "exact", head: true })
+          .gt("total_score", myScore);
+        if (typeof higherCount === "number") {
+          computedRank = higherCount + 1;
+        }
         setStats({
           quizzes: leaderboardRes.data.total_quizzes || 0,
           streak: leaderboardRes.data.best_streak || leaderboardRes.data.current_streak || 0,
+          liveRank: computedRank,
+          totalRanked: rankedCountRes.count || profileRes.data?.total_students || 0,
         });
+      } else {
+        setStats((prev) => ({
+          ...prev,
+          liveRank: computedRank,
+          totalRanked: rankedCountRes.count || profileRes.data?.total_students || 0,
+        }));
       }
       // Check if user is admin
       const adminRole = roleRes.data?.find((r: any) => r.role === 'admin');
@@ -65,7 +82,22 @@ export default function Index() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    loadProfile();
+    const handleFocus = () => { loadProfile(); };
+    const handleVisible = () => {
+      if (document.visibilityState === "visible") loadProfile();
+    };
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisible);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisible);
+    };
+  }, [user, loadProfile]);
 
   const handleSignOut = async () => { await supabase.auth.signOut(); navigate("/"); };
 
@@ -230,7 +262,7 @@ export default function Index() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Sidebar */}
             <div className="lg:col-span-3">
-              <ProgressPanel progress={profile.progress} rank={profile.rank} totalStudents={profile.total_students} />
+              <ProgressPanel progress={profile.progress} rank={stats.liveRank || profile.rank} totalStudents={stats.totalRanked || profile.total_students} />
             </div>
 
             {/* Main Content */}
@@ -239,7 +271,7 @@ export default function Index() {
               {/* Quick Stats - Glassmorphism cards */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3">
                 {[
-                  { label: "Global Rank", value: profile.rank > 0 ? `#${profile.rank}` : "—", icon: <Target className="w-3.5 h-3.5 sm:w-4 sm:h-4" />, glow: "glow-primary" },
+                  { label: "Global Rank", value: (stats.liveRank || profile.rank) > 0 ? `#${stats.liveRank || profile.rank}` : "—", icon: <Target className="w-3.5 h-3.5 sm:w-4 sm:h-4" />, glow: "glow-primary" },
                   { label: "Quizzes Done", value: String(stats.quizzes), icon: <Zap className="w-3.5 h-3.5 sm:w-4 sm:h-4" />, glow: "" },
                   { label: "Day Streak", value: `${stats.streak}`, icon: <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4" />, glow: stats.streak > 0 ? "glow-accent" : "" },
                   { label: "Status", value: profile.is_premium ? "Premium" : "Free", icon: <Rocket className="w-3.5 h-3.5 sm:w-4 sm:h-4" />, glow: profile.is_premium ? "glow-accent" : "" },
