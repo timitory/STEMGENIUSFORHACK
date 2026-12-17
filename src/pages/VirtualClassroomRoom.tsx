@@ -27,7 +27,7 @@ import {
   HelpCircle, Users, LogOut, Radio, ThumbsUp, Send, CheckCircle2,
   AlertCircle, Sparkles, Loader2, Volume2, Maximize2, ShieldCheck,
   Disc, Info, ChevronRight, X, Lock, KeyRound, FileUp, Download, Square, ScreenShare,
-  Clock, RefreshCw, Image as ImageIcon, PlusCircle, Wifi, MoreVertical, Bell, ChevronDown, PenTool, Copy, Check
+  Clock, RefreshCw, Image as ImageIcon, PlusCircle, Wifi, MoreVertical, Bell, ChevronDown, PenTool, Copy, Check, Smile, BarChart3
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -67,6 +67,7 @@ import {
 } from "@/lib/virtualClassService";
 import {
   syncServerTimeOffset,
+  getSyncedNowMs,
   computeSessionCountdown,
   evaluateJoinAccess,
   formatCountdownDuration,
@@ -89,6 +90,11 @@ import {
   type WhiteboardElement,
   type WhiteboardOpMessage,
 } from "@/components/classroom/OptionalClassWhiteboard";
+import {
+  ClassroomPollPanel,
+  type ClassroomPollMessage,
+  type ClassroomPollState,
+} from "@/components/classroom/ClassroomPollPanel";
 import { VirtualClass, ClassQAItem, ClassHandRaise } from "@/types/virtualClasses";
 
 interface ChatMessage {
@@ -125,12 +131,14 @@ function RemotePeerTile({
   peer,
   isSpeaking,
   isHandRaised,
+  activeReactionEmoji,
   onEnlarge,
   compact = false,
 }: {
   peer: { userId: string; name: string; stream: MediaStream; isHost?: boolean; hasVideo?: boolean; isScreenSharing?: boolean };
   isSpeaking?: boolean;
   isHandRaised?: boolean;
+  activeReactionEmoji?: string;
   onEnlarge?: () => void;
   compact?: boolean;
 }) {
@@ -191,6 +199,11 @@ function RemotePeerTile({
           <div className="w-10 h-10 rounded-full bg-primary/30 flex items-center justify-center text-primary font-bold text-sm">
             {peer.name.charAt(0).toUpperCase()}
           </div>
+        </div>
+      )}
+      {activeReactionEmoji && (
+        <div className="absolute top-1.5 right-8 z-20 text-base sm:text-lg leading-none bg-black/75 rounded-full px-1.5 py-0.5 border border-white/20 shadow-md animate-bounce">
+          {activeReactionEmoji}
         </div>
       )}
       {isHandRaised && (
@@ -635,7 +648,21 @@ export default function VirtualClassroomRoom() {
   const [handRaises, setHandRaises] = useState<ClassHandRaise[]>([]);
 
   // Active side panel
-  const [activeTab, setActiveTab] = useState<"chat" | "qa" | "participants" | "queue">("chat");
+  const [activeTab, setActiveTab] = useState<"chat" | "qa" | "polls" | "participants" | "queue">("chat");
+
+  // Live Reactions & Real-time Polls
+  interface FloatingReaction {
+    id: string;
+    userId: string;
+    userName: string;
+    emoji: string;
+    leftPct: number;
+  }
+  const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([]);
+  const [peerReactionMap, setPeerReactionMap] = useState<Record<string, { emoji: string; expiresAt: number }>>({});
+  const [activePoll, setActivePoll] = useState<ClassroomPollState | null>(null);
+  const activePollRef = useRef<ClassroomPollState | null>(null);
+  activePollRef.current = activePoll;
 
   // Load session & room (keyed solely by roomId so router updates never re-initialize media)
   useEffect(() => {
@@ -1253,8 +1280,17 @@ export default function VirtualClassroomRoom() {
   // Setup Supabase Realtime channel with Presence and broadcast sync (following Tutor Marketplace's
   // proven startup order: await ICE/TURN config BEFORE subscribing and use stable refs to prevent teardowns)
   const isRoomLockedEarly = Boolean(!isHost && joinAccess?.reason === "too_early");
+  const realtimeSessionStartedRef = useRef(false);
+  if (virtualClass?.id && user?.id && hasEnteredClassroom && joinAccess !== null && !isRoomLockedEarly) {
+    realtimeSessionStartedRef.current = true;
+  }
+  // Once the user has entered the active Realtime classroom, keep canConnectRealtime latched so
+  // session extensions (+15m) or countdown state updates never tear down live WebRTC peer connections.
   const canConnectRealtime = Boolean(
-    virtualClass?.id && user?.id && joinAccess !== null && !isRoomLockedEarly && hasEnteredClassroom
+    virtualClass?.id &&
+      user?.id &&
+      hasEnteredClassroom &&
+      (realtimeSessionStartedRef.current || (joinAccess !== null && !isRoomLockedEarly))
   );
   useEffect(() => {
     if (!canConnectRealtime || !virtualClass?.id || !user?.id) return;
@@ -1727,6 +1763,7 @@ export default function VirtualClassroomRoom() {
           }
         })
         .on("broadcast", { event: "session_extended" }, ({ payload }) => {
+          autoCompletionTriggeredRef.current = false;
           setVirtualClass((prev) =>
             prev
               ? {
@@ -1737,6 +1774,75 @@ export default function VirtualClassroomRoom() {
               : prev
           );
           toast.info(`Host extended the session by ${payload.addedMinutes} minutes.`);
+        })
+        .on("broadcast", { event: "class_reaction" }, ({ payload }) => {
+          const item = {
+            id: payload.id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            userId: payload.userId,
+            userName: payload.userName || "Participant",
+            emoji: payload.emoji || "👏",
+            leftPct: typeof payload.leftPct === "number" ? payload.leftPct : 18 + Math.random() * 64,
+          };
+          setFloatingReactions((prev) => [...prev.slice(-14), item]);
+          setPeerReactionMap((prev) => ({
+            ...prev,
+            [item.userId]: { emoji: item.emoji, expiresAt: Date.now() + 4000 },
+          }));
+          setTimeout(() => {
+            setFloatingReactions((prev) => prev.filter((r) => r.id !== item.id));
+          }, 3600);
+          setTimeout(() => {
+            setPeerReactionMap((prev) => {
+              const cur = prev[item.userId];
+              if (!cur || Date.now() < cur.expiresAt - 50) return prev;
+              const next = { ...prev };
+              delete next[item.userId];
+              return next;
+            });
+          }, 4100);
+        })
+        .on("broadcast", { event: "poll_op" }, ({ payload }) => {
+          const msg = payload as ClassroomPollMessage;
+          if (msg.kind === "poll_request_snapshot") {
+            if (isHostRef.current && activePollRef.current) {
+              channel.send({
+                type: "broadcast",
+                event: "poll_op",
+                payload: {
+                  kind: "poll_snapshot",
+                  targetUserId: msg.fromUserId,
+                  poll: activePollRef.current,
+                } satisfies ClassroomPollMessage,
+              });
+            }
+            return;
+          }
+          if (msg.kind === "poll_snapshot") {
+            if (msg.targetUserId && msg.targetUserId !== userId) return;
+            setActivePoll(msg.poll);
+            return;
+          }
+          if (msg.kind === "poll_launch") {
+            setActivePoll(msg.poll);
+            if (!isHostRef.current) {
+              toast.info(`New live poll: ${msg.poll.question}`);
+            }
+          } else if (msg.kind === "poll_vote") {
+            setActivePoll((prev) => {
+              if (!prev || prev.id !== msg.pollId || !prev.isOpen) return prev;
+              return {
+                ...prev,
+                votes: { ...prev.votes, [msg.userId]: msg.optionId },
+              };
+            });
+          } else if (msg.kind === "poll_close") {
+            setActivePoll((prev) =>
+              prev && prev.id === msg.pollId ? { ...prev, isOpen: false } : prev
+            );
+            toast.info("Poll voting ended. Final results are shown.");
+          } else if (msg.kind === "poll_clear") {
+            setActivePoll((prev) => (prev && prev.id === msg.pollId ? null : prev));
+          }
         })
         .on("broadcast", { event: "whiteboard_config" }, ({ payload }) => {
           const cfg = payload as WhiteboardConfig;
@@ -1781,7 +1887,18 @@ export default function VirtualClassroomRoom() {
           },
           (payload) => {
             const updated = payload.new as Partial<VirtualClass>;
-            setVirtualClass((prev) => (prev ? { ...prev, ...updated } : prev));
+            if (updated.scheduled_end || updated.duration_minutes) {
+              autoCompletionTriggeredRef.current = false;
+            }
+            setVirtualClass((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    ...updated,
+                    host: prev.host,
+                  }
+                : prev
+            );
             if (typeof updated.allow_participant_screen_share === "boolean") {
               setAllowParticipantScreenShare(updated.allow_participant_screen_share);
             }
@@ -2051,6 +2168,11 @@ export default function VirtualClassroomRoom() {
                 type: "broadcast",
                 event: "whiteboard_op",
                 payload: { kind: "wb_request_snapshot", fromUserId: userId } satisfies WhiteboardOpMessage,
+              });
+              channel.send({
+                type: "broadcast",
+                event: "poll_op",
+                payload: { kind: "poll_request_snapshot", fromUserId: userId } satisfies ClassroomPollMessage,
               });
             }
           }
@@ -2463,10 +2585,12 @@ export default function VirtualClassroomRoom() {
     if (!isHost || !virtualClass || isExtendingSession) return;
     setIsExtendingSession(true);
     try {
-      const currentEndMs = virtualClass.scheduled_end
+      const nowSyncedMs = getSyncedNowMs(serverOffsetMs);
+      const rawEndMs = virtualClass.scheduled_end
         ? new Date(virtualClass.scheduled_end).getTime()
         : new Date(virtualClass.scheduled_start).getTime() + (virtualClass.duration_minutes || 90) * 60_000;
-      const newEndIso = new Date(currentEndMs + addedMinutes * 60_000).toISOString();
+      const baseEndMs = Math.max(rawEndMs, nowSyncedMs);
+      const newEndIso = new Date(baseEndMs + addedMinutes * 60_000).toISOString();
       const newDuration = (virtualClass.duration_minutes || 90) + addedMinutes;
 
       const ok = await extendVirtualClassSession(virtualClass.id, newDuration, newEndIso);
@@ -2475,6 +2599,8 @@ export default function VirtualClassroomRoom() {
         return;
       }
 
+      // Reset auto-completion latch BEFORE updating state so timer recalc continues smoothly
+      autoCompletionTriggeredRef.current = false;
       setVirtualClass((prev) =>
         prev ? { ...prev, duration_minutes: newDuration, scheduled_end: newEndIso } : prev
       );
@@ -2487,6 +2613,99 @@ export default function VirtualClassroomRoom() {
     } finally {
       setIsExtendingSession(false);
     }
+  };
+
+  const handleSendReaction = (emoji: string) => {
+    if (!user) return;
+    const item = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId: user.id,
+      userName: profile?.name || (isHost ? "Host" : "Participant"),
+      emoji,
+      leftPct: 16 + Math.random() * 68,
+    };
+    setFloatingReactions((prev) => [...prev.slice(-14), item]);
+    setPeerReactionMap((prev) => ({
+      ...prev,
+      [item.userId]: { emoji, expiresAt: Date.now() + 4000 },
+    }));
+    setTimeout(() => {
+      setFloatingReactions((prev) => prev.filter((r) => r.id !== item.id));
+    }, 3600);
+    setTimeout(() => {
+      setPeerReactionMap((prev) => {
+        const cur = prev[item.userId];
+        if (!cur || Date.now() < cur.expiresAt - 50) return prev;
+        const next = { ...prev };
+        delete next[item.userId];
+        return next;
+      });
+    }, 4100);
+
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "class_reaction",
+      payload: item,
+    });
+  };
+
+  const handleLaunchPoll = (question: string, optionLabels: string[]) => {
+    if (!isHost || !user) return;
+    const poll: ClassroomPollState = {
+      id: `poll_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      question,
+      options: optionLabels.map((label, idx) => ({ id: `opt_${idx}`, label })),
+      votes: {},
+      isOpen: true,
+      createdAt: new Date().toISOString(),
+      createdByName: profile?.name || "Host",
+    };
+    setActivePoll(poll);
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "poll_op",
+      payload: { kind: "poll_launch", poll } satisfies ClassroomPollMessage,
+    });
+    toast.success("Live poll launched to all participants!");
+  };
+
+  const handleVotePoll = (pollId: string, optionId: string) => {
+    if (!user) return;
+    setActivePoll((prev) => {
+      if (!prev || prev.id !== pollId || !prev.isOpen) return prev;
+      return { ...prev, votes: { ...prev.votes, [user.id]: optionId } };
+    });
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "poll_op",
+      payload: {
+        kind: "poll_vote",
+        pollId,
+        userId: user.id,
+        userName: profile?.name || "Participant",
+        optionId,
+      } satisfies ClassroomPollMessage,
+    });
+  };
+
+  const handleClosePoll = (pollId: string) => {
+    if (!isHost) return;
+    setActivePoll((prev) => (prev && prev.id === pollId ? { ...prev, isOpen: false } : prev));
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "poll_op",
+      payload: { kind: "poll_close", pollId } satisfies ClassroomPollMessage,
+    });
+  };
+
+  const handleClearPoll = (pollId: string) => {
+    if (!isHost) return;
+    setActivePoll(null);
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "poll_op",
+      payload: { kind: "poll_clear", pollId } satisfies ClassroomPollMessage,
+    });
   };
 
   const handleUploadChatImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -3272,7 +3491,7 @@ export default function VirtualClassroomRoom() {
     }
   };
 
-  const openInteractiveTab = (tab: "chat" | "qa" | "participants" | "queue") => {
+  const openInteractiveTab = (tab: "chat" | "qa" | "polls" | "participants" | "queue") => {
     setActiveTab(tab);
     setMobilePanelOpen(true);
   };
@@ -3849,6 +4068,60 @@ export default function VirtualClassroomRoom() {
               </div>
             )}
 
+            {/* Live Reactions Overlay Bubbles (Host & Participants) */}
+            {floatingReactions.length > 0 && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-14 z-30 h-44 overflow-hidden">
+                {floatingReactions.map((r) => (
+                  <div
+                    key={r.id}
+                    style={{ left: `${r.leftPct}%` }}
+                    className="absolute bottom-2 -translate-x-1/2 flex flex-col items-center gap-0.5 animate-bounce"
+                  >
+                    <span className="text-2xl sm:text-3xl drop-shadow-lg">{r.emoji}</span>
+                    <span className="px-1.5 py-0.5 rounded-full bg-black/75 text-white text-[9px] font-semibold border border-white/15 whitespace-nowrap">
+                      {r.userName}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Live Poll Quick Prompt Card (visible on stage when open & not already on Polls tab) */}
+            {activePoll && activePoll.isOpen && activeTab !== "polls" && (
+              <div className="absolute bottom-14 left-3 z-25 max-w-xs sm:max-w-sm rounded-xl bg-slate-900/95 border border-primary/50 p-3 shadow-2xl backdrop-blur-md space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 text-[9px]">
+                    LIVE POLL • {Object.keys(activePoll.votes).length} votes
+                  </Badge>
+                  <button
+                    type="button"
+                    onClick={() => openInteractiveTab("polls")}
+                    className="text-[10px] font-semibold text-primary hover:underline"
+                  >
+                    View Results →
+                  </button>
+                </div>
+                <p className="text-xs font-bold text-white leading-snug">{activePoll.question}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {activePoll.options.map((opt) => {
+                    const voted = activePoll.votes[user?.id || ""] === opt.id;
+                    return (
+                      <Button
+                        key={opt.id}
+                        type="button"
+                        size="sm"
+                        variant={voted ? "default" : "secondary"}
+                        onClick={() => handleVotePoll(activePoll.id, opt.id)}
+                        className="h-7 px-2.5 text-[11px]"
+                      >
+                        {opt.label}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Desktop Remote Participant Tiles — bottom-right overlay strip */}
             {stripPeers.length > 0 && (
               <div className="hidden md:flex absolute bottom-4 right-4 z-20 flex-col gap-2 max-h-72 overflow-y-auto">
@@ -3858,6 +4131,7 @@ export default function VirtualClassroomRoom() {
                     peer={peer}
                     isSpeaking={speakingUserIds.has(peer.userId)}
                     isHandRaised={raisedHandUserIds.has(peer.userId)}
+                    activeReactionEmoji={peerReactionMap[peer.userId]?.emoji}
                     onEnlarge={() =>
                       setLightboxContent({
                         type: "stream",
@@ -3882,6 +4156,7 @@ export default function VirtualClassroomRoom() {
                   compact
                   isSpeaking={speakingUserIds.has(peer.userId)}
                   isHandRaised={raisedHandUserIds.has(peer.userId)}
+                  activeReactionEmoji={peerReactionMap[peer.userId]?.emoji}
                   onEnlarge={() =>
                     setLightboxContent({
                       type: "stream",
@@ -4149,6 +4424,50 @@ export default function VirtualClassroomRoom() {
                 )
               )}
 
+              {/* Live Emoji Reactions (Host & All Participants) */}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    title="Send live reaction"
+                    className="h-10 px-2.5 sm:px-3 rounded-xl gap-1.5 text-xs border-border/60"
+                  >
+                    <Smile className="w-4 h-4 text-amber-400" />
+                    <span className="hidden md:inline">React</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="p-2 w-auto">
+                  <div className="flex items-center gap-1">
+                    {["👏", "👍", "❤️", "🔥", "😂", "🎉", "💡", "🤩"].map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => handleSendReaction(emoji)}
+                        className="h-8 w-8 rounded-lg hover:bg-secondary flex items-center justify-center text-lg transition-transform hover:scale-125"
+                        title={`React with ${emoji}`}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              {/* Live Poll Shortcut */}
+              <Button
+                size="sm"
+                variant={activePoll?.isOpen ? "default" : "outline"}
+                onClick={() => openInteractiveTab("polls")}
+                title={isHost ? "Create or view live classroom poll" : "View live classroom poll"}
+                className={`h-10 px-2.5 sm:px-3 rounded-xl gap-1.5 text-xs border-border/60 ${
+                  activePoll?.isOpen ? "bg-indigo-600 hover:bg-indigo-500 text-white" : ""
+                }`}
+              >
+                <BarChart3 className="w-4 h-4" />
+                <span className="hidden md:inline">{activePoll?.isOpen ? "Live Poll" : "Poll"}</span>
+              </Button>
+
               {/* Attendee Raise Hand */}
               {!isHost && (
                 <Button
@@ -4197,6 +4516,19 @@ export default function VirtualClassroomRoom() {
                   <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-primary text-[9px] text-white flex items-center justify-center font-bold">
                     {unreadQaCount}
                   </span>
+                )}
+              </Button>
+
+              <Button
+                size="sm"
+                variant={activeTab === "polls" && mobilePanelOpen ? "default" : "ghost"}
+                onClick={() => openInteractiveTab("polls")}
+                className="h-10 w-9 sm:w-10 p-0 rounded-xl relative"
+                title="Live Polls"
+              >
+                <BarChart3 className="w-4 h-4" />
+                {activePoll?.isOpen && (
+                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
                 )}
               </Button>
 
@@ -4274,6 +4606,15 @@ export default function VirtualClassroomRoom() {
               >
                 <HelpCircle className="w-3.5 h-3.5" />
                 Q&A ({qaItems.length})
+              </Button>
+              <Button
+                size="sm"
+                variant={activeTab === "polls" ? "secondary" : "ghost"}
+                onClick={() => setActiveTab("polls")}
+                className="text-xs h-8 px-2 gap-1 font-semibold shrink-0"
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                Poll{activePoll?.isOpen ? " ●" : ""}
               </Button>
               <Button
                 size="sm"
@@ -4507,6 +4848,19 @@ export default function VirtualClassroomRoom() {
                 </Button>
               </form>
             </div>
+          )}
+
+          {/* TAB 2B: LIVE REAL-TIME POLLS */}
+          {activeTab === "polls" && user?.id && (
+            <ClassroomPollPanel
+              userId={user.id}
+              isHost={isHost}
+              activePoll={activePoll}
+              onLaunchPoll={handleLaunchPoll}
+              onVote={handleVotePoll}
+              onClosePoll={handleClosePoll}
+              onClearPoll={handleClearPoll}
+            />
           )}
 
           {/* TAB 3: CONNECTED PARTICIPANTS & HOST MEDIA CONTROLS */}

@@ -130,6 +130,9 @@ export default function MarketplaceDashboard() {
             </div>
           </div>
           <div className="flex gap-2 flex-wrap items-center">
+            <Button variant="outline" size="sm" className="relative w-full sm:w-auto" onClick={() => navigate("/seller/dashboard")}>
+              Seller Centre
+            </Button>
             <Button variant="outline" size="sm" className="relative w-full sm:w-auto" onClick={() => navigate("/my-orders")}>
               <ShoppingBag className="w-4 h-4 mr-1.5" /> My Purchases
             </Button>

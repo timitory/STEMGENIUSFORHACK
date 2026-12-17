@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, Users, FileText, CreditCard, BarChart3,
   Bell, MessageSquare, ShieldCheck, ScrollText, Settings,
-  LogOut, ChevronLeft, ChevronRight, GraduationCap, Video, Stethoscope
+  LogOut, ChevronLeft, ChevronRight, GraduationCap, Video, Stethoscope, Store
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -13,6 +13,7 @@ export type AdminSection =
   | "tutors"
   | "past_questions"
   | "clinical_lab"
+  | "marketplace_ops"
   | "virtual_classes"
   | "content"
   | "payments"
@@ -36,6 +37,7 @@ const navItems: { id: AdminSection; label: string; icon: React.ElementType; badg
   { id: "tutors", label: "Tutor Approvals", icon: Users },
   { id: "past_questions", label: "Past Questions", icon: GraduationCap },
   { id: "clinical_lab", label: "Clinical Lab", icon: Stethoscope },
+  { id: "marketplace_ops", label: "Marketplace Ops", icon: Store },
   { id: "virtual_classes", label: "Virtual Classes", icon: Video },
   { id: "content", label: "Content", icon: FileText },
   { id: "payments", label: "Payments", icon: CreditCard },

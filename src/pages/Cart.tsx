@@ -1,156 +1,128 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import {
+  ArrowLeft, ShoppingCart, Trash2, Plus, Minus, CreditCard,
+  Truck, ShoppingBag, Package, Tag, Loader2, ShieldCheck
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
-import { 
-  ArrowLeft, ShoppingCart, Trash2, Plus, Minus, Book, Video, 
-  FileText, CreditCard, Gift, Truck, ShoppingBag
-} from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { notifyPurchase } from "@/lib/notifications";
+import {
+  CartItem,
+  NIGERIAN_STATES,
+  clearCartItems,
+  getCartItems,
+  removeFromCart,
+  subscribeCart,
+  updateCartItemQty,
+} from "@/lib/marketplaceService";
 
-interface CartItem {
-  id: string;
-  title: string;
-  type: "book" | "video" | "material";
-  price: number;
-  quantity: number;
-  coverImage?: string;
-  requiresDelivery?: boolean;
-  deliveryFee?: number;
-}
+const db = supabase as any;
 
 export default function Cart() {
   const navigate = useNavigate();
   const [user, setUser] = useState<any>(null);
-  const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const [cartItems, setCartItems] = useState<CartItem[]>(() => getCartItems());
   const [promoCode, setPromoCode] = useState("");
-  const [discount, setDiscount] = useState(0);
+  const [appliedPromo, setAppliedPromo] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(false);
 
+  const [deliveryInfo, setDeliveryInfo] = useState({
+    address: "",
+    city: "",
+    state: "",
+    phone: "",
+  });
+
   useEffect(() => {
-    checkAuth();
-    loadCartFromStorage();
+    supabase.auth.getUser().then(({ data }) => {
+      setUser(data.user ?? null);
+    });
+    return subscribeCart(setCartItems);
   }, []);
 
-  const checkAuth = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      navigate("/auth");
+  const hasPhysical = cartItems.some((i) => i.requiresDelivery);
+  const subtotal = cartItems.reduce((s, i) => s + Number(i.price) * i.quantity, 0);
+  const deliveryTotal = cartItems.reduce((s, i) => s + (i.requiresDelivery ? Number(i.deliveryFee || 0) * i.quantity : 0), 0);
+
+  let discountAmount = 0;
+  if (appliedPromo) {
+    const eligibleSub = appliedPromo.user_id
+      ? cartItems.filter((i) => i.sellerUserId === appliedPromo.user_id).reduce((s, i) => s + i.price * i.quantity, 0)
+      : subtotal;
+    if (eligibleSub > 0 && subtotal >= Number(appliedPromo.min_order_amount || 0)) {
+      discountAmount =
+        appliedPromo.discount_type === "percentage"
+          ? Math.round((eligibleSub * Number(appliedPromo.discount_value)) / 100)
+          : Math.min(eligibleSub, Number(appliedPromo.discount_value));
+    }
+  }
+  const grandTotal = Math.max(0, subtotal + deliveryTotal - discountAmount);
+
+  const handleApplyPromo = async () => {
+    if (!promoCode.trim()) return;
+    const { data } = await db
+      .from("marketplace_promotions")
+      .select("*")
+      .eq("code", promoCode.trim().toUpperCase())
+      .eq("is_active", true)
+      .maybeSingle();
+
+    if (!data) {
+      toast.error("Promo code not found or inactive");
       return;
     }
-    setUser(user);
+    setAppliedPromo(data);
+    toast.success(`Applied ${data.code}: ${data.title}`);
   };
-
-  const loadCartFromStorage = () => {
-    const savedCart = localStorage.getItem("stemgenius_cart");
-    if (savedCart) {
-      setCartItems(JSON.parse(savedCart));
-    } else {
-      // Sample items for demonstration
-      const sampleItems: CartItem[] = [
-        {
-          id: "1",
-          title: "Advanced Physics Textbook",
-          type: "book",
-          price: 25.99,
-          quantity: 1,
-          coverImage: "https://images.unsplash.com/photo-1532012197267-da84d127e765?w=200&h=300&fit=crop",
-          requiresDelivery: true,
-          deliveryFee: 5.00
-        },
-        {
-          id: "2",
-          title: "Chemistry Lab Tutorials",
-          type: "video",
-          price: 15.99,
-          quantity: 1,
-          coverImage: "https://images.unsplash.com/photo-1628595351029-c2bf17511435?w=200&h=300&fit=crop",
-          requiresDelivery: false
-        }
-      ];
-      setCartItems(sampleItems);
-      localStorage.setItem("stemgenius_cart", JSON.stringify(sampleItems));
-    }
-  };
-
-  const saveCart = (items: CartItem[]) => {
-    localStorage.setItem("stemgenius_cart", JSON.stringify(items));
-    setCartItems(items);
-  };
-
-  const updateQuantity = (id: string, delta: number) => {
-    const updatedItems = cartItems.map(item => {
-      if (item.id === id) {
-        const newQty = Math.max(1, item.quantity + delta);
-        return { ...item, quantity: newQty };
-      }
-      return item;
-    });
-    saveCart(updatedItems);
-  };
-
-  const removeItem = (id: string) => {
-    const updatedItems = cartItems.filter(item => item.id !== id);
-    saveCart(updatedItems);
-    toast.success("Item removed from cart");
-  };
-
-  const clearCart = () => {
-    saveCart([]);
-    toast.success("Cart cleared");
-  };
-
-  const applyPromoCode = () => {
-    if (promoCode.toUpperCase() === "STEM20") {
-      setDiscount(20);
-      toast.success("Promo code applied! 20% discount");
-    } else if (promoCode.toUpperCase() === "FIRST10") {
-      setDiscount(10);
-      toast.success("Promo code applied! 10% discount");
-    } else {
-      toast.error("Invalid promo code");
-    }
-  };
-
-  const getIcon = (type: string) => {
-    switch (type) {
-      case "book": return <Book className="w-5 h-5" />;
-      case "video": return <Video className="w-5 h-5" />;
-      default: return <FileText className="w-5 h-5" />;
-    }
-  };
-
-  const subtotal = cartItems.reduce((sum, item) => sum + (item.price * item.quantity), 0);
-  const deliveryTotal = cartItems.reduce((sum, item) => sum + (item.requiresDelivery ? (item.deliveryFee || 0) * item.quantity : 0), 0);
-  const discountAmount = (subtotal * discount) / 100;
-  const total = subtotal - discountAmount + deliveryTotal;
 
   const handleCheckout = async () => {
-    if (cartItems.length === 0) {
-      toast.error("Your cart is empty");
+    if (cartItems.length === 0) return toast.error("Your cart is empty");
+    if (!user) {
+      toast.error("Please sign in to complete checkout");
+      navigate("/auth?returnUrl=/cart");
+      return;
+    }
+    if (hasPhysical && (!deliveryInfo.address.trim() || !deliveryInfo.city.trim() || !deliveryInfo.state || !deliveryInfo.phone.trim())) {
+      toast.error("Please enter your delivery address, city, state and phone number.");
       return;
     }
 
     setIsLoading(true);
     try {
-      // Simulate checkout process
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      const { data, error } = await supabase.functions.invoke("create-checkout", {
+        body: {
+          cartItems: cartItems.map((c) => ({
+            bookId: c.bookId,
+            variantId: c.variantId || null,
+            quantity: c.quantity,
+          })),
+          deliveryInfo: hasPhysical ? deliveryInfo : undefined,
+          promoCode: appliedPromo?.code || undefined,
+        },
+      });
+      if (error) throw error;
 
-      // Create notifications for each purchased item
-      for (const item of cartItems) {
-        await notifyPurchase(user.id, item.title, item.type, item.price);
+      if (data?.freeOrder) {
+        clearCartItems();
+        toast.success(`Order ${data.orderNumber} completed!`);
+        navigate("/my-orders");
+        return;
       }
 
-      toast.success("Order placed successfully!");
-      clearCart();
-      navigate("/marketplace");
-    } catch (error) {
-      toast.error("Checkout failed. Please try again.");
+      if (data?.url) {
+        window.location.href = data.url;
+      } else {
+        throw new Error("Checkout URL was not returned");
+      }
+    } catch (err: any) {
+      toast.error(err.message || "Checkout failed");
     } finally {
       setIsLoading(false);
     }
@@ -158,200 +130,155 @@ export default function Cart() {
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
-      {/* Header */}
-      <header className="border-b border-border bg-card px-6 py-4">
+      <header className="border-b border-border bg-card px-4 sm:px-6 py-4">
         <div className="max-w-6xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <Button variant="ghost" size="icon" onClick={() => navigate(-1)}>
+          <div className="flex items-center gap-3">
+            <Button variant="ghost" size="icon" onClick={() => navigate("/marketplace")}>
               <ArrowLeft className="w-5 h-5" />
             </Button>
             <div>
-              <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
-                <ShoppingCart className="w-6 h-6" />
-                Shopping Cart
+              <h1 className="text-xl sm:text-2xl font-bold flex items-center gap-2">
+                <ShoppingCart className="w-5 h-5 text-primary" /> Shopping Cart
               </h1>
-              <p className="text-sm text-muted-foreground">{cartItems.length} items in your cart</p>
+              <p className="text-xs text-muted-foreground">{cartItems.length} item line(s)</p>
             </div>
           </div>
           {cartItems.length > 0 && (
-            <Button variant="outline" size="sm" onClick={clearCart}>
-              <Trash2 className="w-4 h-4 mr-2" />
-              Clear Cart
+            <Button variant="outline" size="sm" onClick={() => { clearCartItems(); toast.success("Cart cleared"); }}>
+              <Trash2 className="w-4 h-4 mr-1.5" /> Clear Cart
             </Button>
           )}
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 overflow-y-auto">
-        <div className="max-w-6xl mx-auto p-6">
-          {cartItems.length === 0 ? (
-            <Card className="p-12 text-center">
-              <ShoppingBag className="w-20 h-20 mx-auto mb-6 text-muted-foreground" />
-              <h3 className="text-2xl font-semibold text-foreground mb-2">Your cart is empty</h3>
-              <p className="text-muted-foreground mb-6">Browse our marketplace to find great educational content</p>
-              <Button onClick={() => navigate("/marketplace")}>
-                <Book className="w-4 h-4 mr-2" />
-                Browse Marketplace
-              </Button>
-            </Card>
-          ) : (
-            <div className="grid lg:grid-cols-3 gap-6">
-              {/* Cart Items */}
-              <div className="lg:col-span-2 space-y-4">
-                {cartItems.map((item) => (
-                  <Card key={item.id} className="p-4">
-                    <div className="flex gap-4">
-                      <div className="w-24 h-32 rounded-lg overflow-hidden bg-secondary flex-shrink-0">
-                        {item.coverImage ? (
-                          <img 
-                            src={item.coverImage} 
-                            alt={item.title} 
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center">
-                            {getIcon(item.type)}
-                          </div>
+      <main className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6">
+        {cartItems.length === 0 ? (
+          <Card className="p-12 text-center space-y-4">
+            <ShoppingBag className="w-16 h-16 mx-auto text-muted-foreground/30" />
+            <h2 className="text-xl font-bold">Your cart is empty</h2>
+            <p className="text-sm text-muted-foreground">Discover books, courses, snacks, cosmetics, stationery & services in the Marketplace.</p>
+            <Button onClick={() => navigate("/marketplace")}>Browse Marketplace</Button>
+          </Card>
+        ) : (
+          <div className="grid lg:grid-cols-3 gap-6">
+            <div className="lg:col-span-2 space-y-4">
+              {cartItems.map((item) => (
+                <Card key={`${item.bookId}-${item.variantId || "base"}`} className="p-4 flex gap-4">
+                  <div className="w-20 h-24 rounded-lg bg-muted overflow-hidden shrink-0">
+                    {item.coverImage ? (
+                      <img src={item.coverImage} alt={item.title} className="w-full h-full object-cover" />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center"><Package className="w-6 h-6 text-muted-foreground/40" /></div>
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="font-bold text-sm truncate">{item.title}</h3>
+                        <p className="text-xs text-muted-foreground">
+                          {item.storeName || "STEM Genius Seller"} · {item.productType}
+                          {item.variantName ? ` · ${item.variantName}` : ""}
+                        </p>
+                      </div>
+                      <Button variant="ghost" size="icon" className="text-destructive h-7 w-7" onClick={() => removeFromCart(item.bookId, item.variantId)}>
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
+                    </div>
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div className="flex items-center gap-2">
+                        <Button size="icon" variant="outline" className="h-7 w-7" onClick={() => updateCartItemQty(item.bookId, item.variantId, -1)}>
+                          <Minus className="w-3 h-3" />
+                        </Button>
+                        <span className="text-sm font-semibold w-6 text-center">{item.quantity}</span>
+                        <Button size="icon" variant="outline" className="h-7 w-7" onClick={() => updateCartItemQty(item.bookId, item.variantId, 1)}>
+                          <Plus className="w-3 h-3" />
+                        </Button>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-bold text-sm text-primary">₦{(item.price * item.quantity).toLocaleString()}</p>
+                        {item.requiresDelivery && (
+                          <p className="text-[11px] text-muted-foreground flex items-center justify-end gap-1">
+                            <Truck className="w-3 h-3" /> +₦{(item.deliveryFee * item.quantity).toLocaleString()} shipping
+                          </p>
                         )}
                       </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-start justify-between">
-                          <div>
-                            <h3 className="font-semibold text-foreground">{item.title}</h3>
-                            <div className="flex items-center gap-2 mt-1">
-                              <Badge variant="outline" className="text-xs">
-                                {item.type}
-                              </Badge>
-                              {item.requiresDelivery && (
-                                <Badge variant="secondary" className="text-xs">
-                                  <Truck className="w-3 h-3 mr-1" />
-                                  Physical
-                                </Badge>
-                              )}
-                            </div>
-                          </div>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => removeItem(item.id)}
-                          >
-                            <Trash2 className="w-4 h-4 text-destructive" />
-                          </Button>
-                        </div>
-                        
-                        <div className="flex items-center justify-between mt-4">
-                          <div className="flex items-center gap-2">
-                            <Button
-                              variant="outline"
-                              size="icon"
-                              className="h-8 w-8"
-                              onClick={() => updateQuantity(item.id, -1)}
-                            >
-                              <Minus className="w-4 h-4" />
-                            </Button>
-                            <span className="w-12 text-center font-medium">{item.quantity}</span>
-                            <Button
-                              variant="outline"
-                              size="icon"
-                              className="h-8 w-8"
-                              onClick={() => updateQuantity(item.id, 1)}
-                            >
-                              <Plus className="w-4 h-4" />
-                            </Button>
-                          </div>
-                          <div className="text-right">
-                            <p className="text-xl font-bold text-primary">
-                              ${(item.price * item.quantity).toFixed(2)}
-                            </p>
-                            {item.requiresDelivery && (
-                              <p className="text-xs text-muted-foreground">
-                                +${((item.deliveryFee || 0) * item.quantity).toFixed(2)} delivery
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      </div>
                     </div>
-                  </Card>
-                ))}
-              </div>
-
-              {/* Order Summary */}
-              <div className="lg:col-span-1">
-                <Card className="p-6 sticky top-6">
-                  <h3 className="text-lg font-semibold text-foreground mb-4">Order Summary</h3>
-                  
-                  <div className="space-y-3">
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Subtotal</span>
-                      <span className="text-foreground">${subtotal.toFixed(2)}</span>
-                    </div>
-                    {deliveryTotal > 0 && (
-                      <div className="flex justify-between text-sm">
-                        <span className="text-muted-foreground flex items-center gap-1">
-                          <Truck className="w-4 h-4" />
-                          Delivery
-                        </span>
-                        <span className="text-foreground">${deliveryTotal.toFixed(2)}</span>
-                      </div>
-                    )}
-                    {discount > 0 && (
-                      <div className="flex justify-between text-sm text-green-500">
-                        <span className="flex items-center gap-1">
-                          <Gift className="w-4 h-4" />
-                          Discount ({discount}%)
-                        </span>
-                        <span>-${discountAmount.toFixed(2)}</span>
-                      </div>
-                    )}
                   </div>
-
-                  <Separator className="my-4" />
-
-                  {/* Promo Code */}
-                  <div className="flex gap-2 mb-4">
-                    <Input
-                      placeholder="Promo code"
-                      value={promoCode}
-                      onChange={(e) => setPromoCode(e.target.value)}
-                    />
-                    <Button variant="outline" onClick={applyPromoCode}>
-                      Apply
-                    </Button>
-                  </div>
-
-                  <Separator className="my-4" />
-
-                  <div className="flex justify-between text-lg font-bold mb-6">
-                    <span className="text-foreground">Total</span>
-                    <span className="text-primary">${total.toFixed(2)}</span>
-                  </div>
-
-                  <Button 
-                    className="w-full" 
-                    size="lg"
-                    onClick={handleCheckout}
-                    disabled={isLoading}
-                  >
-                    {isLoading ? (
-                      "Processing..."
-                    ) : (
-                      <>
-                        <CreditCard className="w-4 h-4 mr-2" />
-                        Checkout
-                      </>
-                    )}
-                  </Button>
-
-                  <p className="text-xs text-center text-muted-foreground mt-4">
-                    Secure checkout powered by Stripe
-                  </p>
                 </Card>
-              </div>
+              ))}
+
+              {hasPhysical && (
+                <Card className="p-5 space-y-4">
+                  <h3 className="font-bold text-sm flex items-center gap-2">
+                    <Truck className="w-4 h-4 text-primary" /> Delivery Address (for Physical Items)
+                  </h3>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div className="sm:col-span-2">
+                      <Label className="text-xs">Street Address *</Label>
+                      <Input className="mt-1" value={deliveryInfo.address} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, address: e.target.value })} />
+                    </div>
+                    <div>
+                      <Label className="text-xs">City *</Label>
+                      <Input className="mt-1" value={deliveryInfo.city} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, city: e.target.value })} />
+                    </div>
+                    <div>
+                      <Label className="text-xs">State *</Label>
+                      <Select value={deliveryInfo.state} onValueChange={(st) => setDeliveryInfo({ ...deliveryInfo, state: st })}>
+                        <SelectTrigger className="mt-1"><SelectValue placeholder="Select state" /></SelectTrigger>
+                        <SelectContent>
+                          {NIGERIAN_STATES.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Label className="text-xs">Recipient Phone *</Label>
+                      <Input className="mt-1" placeholder="+234..." value={deliveryInfo.phone} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, phone: e.target.value })} />
+                    </div>
+                  </div>
+                </Card>
+              )}
             </div>
-          )}
-        </div>
+
+            <div className="space-y-4">
+              <Card className="p-5 space-y-4">
+                <h2 className="font-bold">Order Summary</h2>
+                <div className="flex gap-2">
+                  <Input placeholder="Promo code" className="uppercase" value={promoCode} onChange={(e) => setPromoCode(e.target.value)} />
+                  <Button variant="outline" onClick={handleApplyPromo}><Tag className="w-4 h-4" /></Button>
+                </div>
+                {appliedPromo && (
+                  <Badge variant="secondary" className="text-xs">Applied: {appliedPromo.code}</Badge>
+                )}
+
+                <Separator />
+                <div className="space-y-2 text-sm">
+                  <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>₦{subtotal.toLocaleString()}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Delivery</span><span>₦{deliveryTotal.toLocaleString()}</span></div>
+                  {discountAmount > 0 && (
+                    <div className="flex justify-between text-emerald-500"><span>Discount</span><span>-₦{discountAmount.toLocaleString()}</span></div>
+                  )}
+                  <Separator />
+                  <div className="flex justify-between font-extrabold text-base">
+                    <span>Total</span>
+                    <span className="text-primary">₦{grandTotal.toLocaleString()}</span>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3 text-xs flex items-start gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span className="text-muted-foreground leading-relaxed">
+                    <strong className="text-foreground">Stripe Escrow Protection:</strong> Funds for physical &amp; service orders are held securely in Escrow until delivery or service completion is confirmed.
+                  </span>
+                </div>
+
+                <Button className="w-full" size="lg" disabled={isLoading} onClick={handleCheckout}>
+                  {isLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <CreditCard className="w-4 h-4 mr-2" />}
+                  {grandTotal <= 0 ? "Complete Free Order" : "Proceed to Secure Checkout"}
+                </Button>
+              </Card>
+            </div>
+          </div>
+        )}
       </main>
     </div>
   );

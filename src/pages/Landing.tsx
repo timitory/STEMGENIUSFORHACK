@@ -1,21 +1,38 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import heroLandingImg from "@/assets/hero-landing.jpg";
-import founderImg from "@/assets/founder-toriola-paul.png";
-import cofounderImg from "@/assets/cofounder-kafayat-adeneye.jpg";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import { 
   GraduationCap, Brain, Mic, Lightbulb, Atom, BookOpen, Video, 
   FileText, Users, Trophy, Star, ArrowRight, CheckCircle2, Play,
-  Sparkles, Globe, Award, TrendingUp, ChevronRight, Menu, X
+  Sparkles, Globe, Award, TrendingUp, ChevronRight, Menu, X, HelpCircle, Compass, Stethoscope, ShieldCheck
 } from "lucide-react";
 
 export default function Landing() {
   const navigate = useNavigate();
   const [activeTestimonial, setActiveTestimonial] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (window.location.hash === "#faq") {
+      setTimeout(() => {
+        document.getElementById("faq")?.scrollIntoView({ behavior: "smooth" });
+      }, 150);
+    }
+  }, []);
+
+  const scrollToFaq = () => {
+    setMobileMenuOpen(false);
+    document.getElementById("faq")?.scrollIntoView({ behavior: "smooth" });
+  };
 
   const features = [
     {
@@ -98,7 +115,13 @@ export default function Landing() {
             </div>
 
             {/* Desktop Navigation */}
-            <div className="hidden sm:flex items-center gap-3">
+            <div className="hidden sm:flex items-center gap-2 md:gap-3">
+              <Button variant="ghost" size="sm" onClick={() => navigate("/how-it-works")} className="text-foreground hover:text-primary text-sm font-semibold">
+                How It Works
+              </Button>
+              <Button variant="ghost" size="sm" onClick={scrollToFaq} className="text-foreground hover:text-primary text-sm font-semibold">
+                FAQ
+              </Button>
               <Button variant="ghost" size="sm" onClick={() => navigate("/about")} className="text-foreground hover:text-primary text-sm font-semibold">
                 About Us
               </Button>
@@ -156,11 +179,27 @@ export default function Landing() {
               <div className="flex flex-col gap-2 pt-2">
                 <Button 
                   variant="ghost" 
+                  onClick={() => { navigate("/how-it-works"); setMobileMenuOpen(false); }} 
+                  className="w-full justify-start text-sm font-semibold h-10 px-3"
+                >
+                  <Compass className="w-4 h-4 mr-2.5 text-emerald-400" />
+                  How It Works
+                </Button>
+                <Button 
+                  variant="ghost" 
+                  onClick={scrollToFaq} 
+                  className="w-full justify-start text-sm font-semibold h-10 px-3"
+                >
+                  <HelpCircle className="w-4 h-4 mr-2.5 text-sky-400" />
+                  Frequently Asked Questions
+                </Button>
+                <Button 
+                  variant="ghost" 
                   onClick={() => { navigate("/about"); setMobileMenuOpen(false); }} 
                   className="w-full justify-start text-sm font-semibold h-10 px-3"
                 >
                   <Sparkles className="w-4 h-4 mr-2.5 text-primary" />
-                  About Us &amp; Leadership
+                  About STEM Genius
                 </Button>
                 <Button 
                   variant="ghost" 
@@ -213,9 +252,9 @@ export default function Landing() {
                   Start Learning Free
                   <ArrowRight className="w-4 h-4 sm:w-5 sm:h-5 ml-2" />
                 </Button>
-                <Button size="lg" variant="outline" className="w-full sm:w-auto text-base sm:text-lg px-6 py-3 sm:px-8 sm:py-3.5 h-auto">
+                <Button size="lg" variant="outline" onClick={() => navigate("/how-it-works")} className="w-full sm:w-auto text-base sm:text-lg px-6 py-3 sm:px-8 sm:py-3.5 h-auto">
                   <Play className="w-4 h-4 sm:w-5 sm:h-5 mr-2" />
-                  Watch Demo
+                  See How It Works
                 </Button>
               </div>
               <div className="flex items-center gap-8 pt-4">
@@ -387,75 +426,71 @@ export default function Landing() {
       </section>
 
       
-      {/* About & Founders Preview Section */}
+      {/* Modern Platform About Highlight Section */}
       <section className="py-20 px-4 bg-secondary/30 border-t border-b border-border/50">
         <div className="max-w-7xl mx-auto">
-          <div className="text-center max-w-3xl mx-auto mb-16 space-y-4">
+          <div className="text-center max-w-3xl mx-auto mb-12 space-y-4">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary text-xs font-semibold uppercase tracking-wider">
               <Sparkles className="w-3.5 h-3.5" />
-              Our Mission & Leadership
+              About STEM Genius
             </div>
             <h2 className="text-3xl sm:text-4xl font-extrabold text-foreground tracking-tight">
-              Empowering Students. Transforming Learning.
+              One Unified Platform for Serious STEM &amp; Medical Mastery
             </h2>
             <p className="text-base text-muted-foreground leading-relaxed">
-              STEM Genius was conceived around a simple but important idea: every student deserves access to the resources, guidance, and opportunities needed to succeed academically.
+              STEM Genius brings together AI-guided tutoring, verified JAMB/WAEC/University CBT past questions, 3D Z-Anatomy and clinical practical labs, live virtual classes, and real-time performance rankings in one cohesive workspace.
             </p>
           </div>
 
-          <div className="grid md:grid-cols-2 gap-8 max-w-5xl mx-auto mb-12">
-            {/* Founder Card Preview */}
-            <Card className="glass-card border-border/70 p-6 sm:p-8 rounded-2xl flex flex-col sm:flex-row gap-5 items-center sm:items-start text-center sm:text-left shadow-lg hover:border-primary/40 transition-all">
-              <img
-                src={founderImg}
-                alt="Toriola Timilehin Paul"
-                className="w-28 h-28 shrink-0 rounded-2xl object-cover object-top border-2 border-primary/40 shadow-md bg-slate-900"
-              />
-              <div className="space-y-2">
-                <Badge className="bg-primary/20 text-primary border-primary/30 text-[10px] uppercase font-semibold">
-                  Founder
-                </Badge>
-                <h3 className="text-xl font-bold text-foreground">Toriola Timilehin Paul</h3>
-                <p className="text-xs font-medium text-muted-foreground">
-                  LASU Medical Student (MBBS) • Full-Stack Developer • Educator
-                </p>
-                <p className="text-xs text-muted-foreground line-clamp-3 leading-relaxed">
-                  Passionate about software development, educational technology, and building digital products that make learning accessible, organised, and student-centred.
-                </p>
+          <div className="grid md:grid-cols-3 gap-6 max-w-6xl mx-auto mb-12">
+            <Card className="glass-card border-border/70 p-6 rounded-2xl space-y-3 hover:border-primary/40 transition-all">
+              <div className="w-11 h-11 rounded-xl bg-primary/15 border border-primary/25 flex items-center justify-center text-primary">
+                <Globe className="w-5 h-5" />
               </div>
+              <h3 className="text-lg font-bold text-foreground">Built for Accessible Excellence</h3>
+              <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                Instead of juggling scattered folders, groups, and tools, students access structured revision resources, instant feedback, and real-time explanations in one fast platform built for web and mobile.
+              </p>
             </Card>
 
-            {/* Co-founder Card Preview */}
-            <Card className="glass-card border-border/70 p-6 sm:p-8 rounded-2xl flex flex-col sm:flex-row gap-5 items-center sm:items-start text-center sm:text-left shadow-lg hover:border-accent/40 transition-all">
-              <img
-                src={cofounderImg}
-                alt="Kafayat Adeneye"
-                className="w-28 h-28 shrink-0 rounded-2xl object-cover object-top border-2 border-accent/40 shadow-md bg-slate-900"
-              />
-              <div className="space-y-2">
-                <Badge className="bg-accent/20 text-accent border-accent/30 text-[10px] uppercase font-semibold">
-                  Co-founder
-                </Badge>
-                <h3 className="text-xl font-bold text-foreground">Kafayat Adeneye</h3>
-                <p className="text-xs font-medium text-muted-foreground">
-                  Product Designer & AI Automator • BSc Physiology
-                </p>
-                <p className="text-xs text-muted-foreground line-clamp-3 leading-relaxed">
-                  Focuses on product design, user experience planning, workflow optimization, and leveraging automation to improve the student experience.
-                </p>
+            <Card className="glass-card border-border/70 p-6 rounded-2xl space-y-3 hover:border-emerald-500/40 transition-all">
+              <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/25 flex items-center justify-center text-emerald-400">
+                <Stethoscope className="w-5 h-5" />
               </div>
+              <h3 className="text-lg font-bold text-foreground">Real Practical &amp; Clinical Rigour</h3>
+              <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                Explore authentic Z-Anatomy 3D structures alongside timed Steeplechase spotters, AI simulated patient OSCEs, ECG &amp; radiology interpretation, and Viva Voce oral practice.
+              </p>
+            </Card>
+
+            <Card className="glass-card border-border/70 p-6 rounded-2xl space-y-3 hover:border-accent/40 transition-all">
+              <div className="w-11 h-11 rounded-xl bg-accent/15 border border-accent/25 flex items-center justify-center text-accent">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <h3 className="text-lg font-bold text-foreground">Live Community &amp; Verified Tutors</h3>
+              <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                Learn collaboratively inside live two-way audio/video classrooms with shared whiteboards, polls, and Q&amp;A, or connect directly with vetted tutors for focused 1-on-1 coaching.
+              </p>
             </Card>
           </div>
 
-          <div className="text-center">
+          <div className="flex flex-wrap items-center justify-center gap-3">
             <Button
               size="lg"
               variant="outline"
               onClick={() => navigate("/about")}
               className="rounded-xl px-6 font-semibold border-primary/40 text-primary hover:bg-primary/10 gap-2 shadow-sm"
             >
-              Read Our Full Story & Vision
+              Read More About STEM Genius
               <ArrowRight className="w-4 h-4" />
+            </Button>
+            <Button
+              size="lg"
+              onClick={() => navigate("/how-it-works")}
+              className="rounded-xl px-6 font-semibold gap-2 shadow-sm"
+            >
+              Explore How It Works
+              <Compass className="w-4 h-4" />
             </Button>
           </div>
         </div>
@@ -498,6 +533,80 @@ export default function Landing() {
                 />
               ))}
             </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Frequently Asked Questions Section */}
+      <section id="faq" className="py-20 px-4 bg-secondary/20 border-t border-border/50 scroll-mt-20">
+        <div className="max-w-4xl mx-auto space-y-10">
+          <div className="text-center space-y-3">
+            <Badge className="bg-primary/15 text-primary border-primary/30 gap-1.5">
+              <HelpCircle className="w-3.5 h-3.5" />
+              FAQ
+            </Badge>
+            <h2 className="text-2xl sm:text-4xl font-extrabold text-foreground tracking-tight">
+              Frequently Asked Questions
+            </h2>
+            <p className="text-sm sm:text-base text-muted-foreground max-w-2xl mx-auto">
+              Answers to common questions about studying, live classes, practical simulations, and leaderboard rankings on STEM Genius.
+            </p>
+          </div>
+
+          <Card className="glass-card border-border/70 p-4 sm:p-8 rounded-2xl">
+            <Accordion type="single" collapsible className="w-full">
+              <AccordionItem value="faq-1">
+                <AccordionTrigger className="text-left text-sm sm:text-base font-semibold">
+                  Is STEM Genius free to start using?
+                </AccordionTrigger>
+                <AccordionContent className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                  Yes. You can create a free account and immediately access the Dashboard, Past Questions Hub, Challenge Arena, Leaderboard, AI Study Chat, Live Virtual Classes, and Clinical &amp; Practical Lab. Pro unlocks higher AI usage limits and contributor capabilities.
+                </AccordionContent>
+              </AccordionItem>
+
+              <AccordionItem value="faq-2">
+                <AccordionTrigger className="text-left text-sm sm:text-base font-semibold">
+                  How do Live Virtual Classes and invite-only meetings work?
+                </AccordionTrigger>
+                <AccordionContent className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                  Hosts can schedule a class or launch an instant live room. When creating a meeting, the host chooses whether to list it in the public &ldquo;Live &amp; Upcoming&rdquo; directory or keep it Invite-Link Only, and gets an instant shareable join URL. Inside the room, everyone completes a camera/mic pre-join check and can participate via two-way A/V, hand raises, emoji reactions, live polls, and an optional collaborative whiteboard that is also captured in recordings.
+                </AccordionContent>
+              </AccordionItem>
+
+              <AccordionItem value="faq-3">
+                <AccordionTrigger className="text-left text-sm sm:text-base font-semibold">
+                  What can medical and health science students practise in the Clinical Lab?
+                </AccordionTrigger>
+                <AccordionContent className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                  The Clinical &amp; Practical Lab includes timed Steeplechase specimen circuits, AI Simulated Patient OSCE encounters with structured rubrics, Clinical Case decision simulators, Viva Voce oral examiners (text &amp; voice), interactive Z-Anatomy 3D dissection layers, ECG/Radiology/Histology/Lab interpretation, and Procedural Skills checklists.
+                </AccordionContent>
+              </AccordionItem>
+
+              <AccordionItem value="faq-4">
+                <AccordionTrigger className="text-left text-sm sm:text-base font-semibold">
+                  How are my Dashboard Progress bars and Leaderboard Rank calculated?
+                </AccordionTrigger>
+                <AccordionContent className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                  Completing Challenge Arena quizzes, Past Questions CBT sessions, and Clinical practical assessments automatically records your score, accuracy, and subject mastery across Mathematics, Science, Technology, and Engineering, updating both your Dashboard progress bars and your global Leaderboard ranking in real time.
+                </AccordionContent>
+              </AccordionItem>
+
+              <AccordionItem value="faq-5">
+                <AccordionTrigger className="text-left text-sm sm:text-base font-semibold">
+                  Can I learn on my phone or low-bandwidth mobile connection?
+                </AccordionTrigger>
+                <AccordionContent className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                  Yes. Every study module—from 3D Anatomy touch rotation and pinch-to-zoom specimen viewers to adaptive bitrate live virtual classrooms—is designed to work smoothly across phones, tablets, and desktops.
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
+          </Card>
+
+          <div className="text-center">
+            <Button variant="outline" onClick={() => navigate("/how-it-works")} className="gap-2 rounded-xl">
+              View Complete &ldquo;How It Works&rdquo; Guide
+              <ArrowRight className="w-4 h-4" />
+            </Button>
           </div>
         </div>
       </section>
@@ -551,9 +660,9 @@ export default function Landing() {
               <h4 className="font-semibold text-foreground mb-4">Company</h4>
               <ul className="space-y-2 text-muted-foreground">
                 <li><button onClick={() => navigate("/about")} className="hover:text-primary transition-colors text-left">About Us</button></li>
-                <li>Careers</li>
-                <li>Blog</li>
-                <li>Contact</li>
+                <li><button onClick={() => navigate("/how-it-works")} className="hover:text-primary transition-colors text-left">How It Works</button></li>
+                <li><button onClick={scrollToFaq} className="hover:text-primary transition-colors text-left">FAQ</button></li>
+                <li><button onClick={() => navigate("/leaderboard")} className="hover:text-primary transition-colors text-left">Leaderboard</button></li>
               </ul>
             </div>
             <div>

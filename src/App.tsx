@@ -14,10 +14,15 @@ import STEMChallengeArena from "./pages/STEMChallengeArena";
 import STEMStoryMode from "./pages/STEMStoryMode";
 import AICareerCoach from "./pages/AICareerCoach";
 import STEMMarketplace from "./pages/STEMMarketplace";
+import StorefrontPage from "./pages/StorefrontPage";
 import BookPublish from "./pages/BookPublish";
 import MarketplaceDashboard from "./pages/MarketplaceDashboard";
 import BookReader from "./pages/BookReader";
 import MyOrders from "./pages/MyOrders";
+import SellerAuth from "./pages/seller/SellerAuth";
+import SellerOnboarding from "./pages/seller/SellerOnboarding";
+import SellerVerificationStatus from "./pages/seller/SellerVerificationStatus";
+import SellerCentre from "./pages/seller/SellerCentre";
 import STEMReels from "./pages/STEMReels";
 import LiveStream from "./pages/LiveStream";
 import UserProfile from "./pages/UserProfile";
@@ -55,6 +60,7 @@ import VirtualClassesHub from "./pages/VirtualClassesHub";
 import VirtualClassroomRoom from "./pages/VirtualClassroomRoom";
 import ClassSummaryView from "./pages/ClassSummaryView";
 import AboutUs from "./pages/AboutUs";
+import HowItWorks from "./pages/HowItWorks";
 import PrivacyPolicy from "./pages/PrivacyPolicy";
 import TermsOfService from "./pages/TermsOfService";
 import AIChat from "./pages/AIChat";
@@ -85,6 +91,7 @@ const App = () => (
           <Route path="/" element={<Landing />} />
           <Route path="/about" element={<AboutUs />} />
           <Route path="/about-us" element={<AboutUs />} />
+          <Route path="/how-it-works" element={<HowItWorks />} />
           <Route path="/privacy" element={<PrivacyPolicy />} />
           <Route path="/privacy-policy" element={<PrivacyPolicy />} />
           <Route path="/terms" element={<TermsOfService />} />
@@ -103,10 +110,19 @@ const App = () => (
           <Route path="/stem-story-mode" element={<STEMStoryMode />} />
           <Route path="/ai-career-coach" element={<AICareerCoach />} />
           <Route path="/marketplace" element={<STEMMarketplace />} />
+          <Route path="/marketplace/store/:slug" element={<StorefrontPage />} />
           <Route path="/marketplace/publish" element={<BookPublish />} />
           <Route path="/marketplace/dashboard" element={<MarketplaceDashboard />} />
           <Route path="/marketplace/book/:bookId" element={<BookReader />} />
+          <Route path="/marketplace/product/:bookId" element={<BookReader />} />
           <Route path="/my-orders" element={<MyOrders />} />
+          {/* Independent Seller Centre */}
+          <Route path="/seller/register" element={<SellerAuth />} />
+          <Route path="/seller/login" element={<SellerAuth />} />
+          <Route path="/seller/onboarding" element={<SellerOnboarding />} />
+          <Route path="/seller/verification" element={<SellerVerificationStatus />} />
+          <Route path="/seller/dashboard" element={<SellerCentre />} />
+          <Route path="/seller/catalogue" element={<SellerCentre />} />
           <Route path="/stem-reels" element={<STEMReels />} />
           <Route path="/reels/:reelId" element={<STEMReels />} />
           <Route path="/live/:roomId" element={<LiveStream />} />

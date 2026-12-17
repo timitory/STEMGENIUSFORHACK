@@ -1,18 +1,26 @@
 import { useState, useEffect } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Download, ShoppingCart, Truck, Lock, Eye, Star, Package, MessageCircle } from "lucide-react";
+import {
+  ArrowLeft, Download, ShoppingCart, Truck, Lock, Eye, Star, Package,
+  ShieldCheck, Store, Plus, Minus, ChevronRight, CheckCircle2, RotateCcw, Clock
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { ImageGallery } from "@/components/marketplace/ImageGallery";
 import { OrderChat } from "@/components/marketplace/OrderChat";
 import { PurchaseSuccessModal } from "@/components/marketplace/PurchaseSuccessModal";
+import { addToCart, getCartItems, subscribeCart } from "@/lib/marketplaceService";
+
+const db = supabase as any;
 
 export default function BookReader() {
   const { bookId } = useParams();
@@ -28,48 +36,45 @@ export default function BookReader() {
   const [showDeliveryDialog, setShowDeliveryDialog] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [productImages, setProductImages] = useState<string[]>([]);
+  const [relatedProducts, setRelatedProducts] = useState<any[]>([]);
   const [sellerName, setSellerName] = useState("Seller");
+  const [sellerStore, setSellerStore] = useState<any>(null);
+  const [variants, setVariants] = useState<any[]>([]);
+  const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
+  const [quantity, setQuantity] = useState(1);
+  const [reviews, setReviews] = useState<any[]>([]);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState("");
+  const [submittingReview, setSubmittingReview] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [deliveryInfo, setDeliveryInfo] = useState({
-    address: "",
-    city: "",
-    state: "",
-    phone: "",
-  });
+  const [cartCount, setCartCount] = useState(() => getCartItems().reduce((s, i) => s + i.quantity, 0));
+  const [deliveryInfo, setDeliveryInfo] = useState({ address: "", city: "", state: "", phone: "" });
+
+  useEffect(() => subscribeCart((items) => setCartCount(items.reduce((s, i) => s + i.quantity, 0))), []);
 
   useEffect(() => {
-    if (bookId) {
-      const paymentStatus = searchParams.get("payment");
-      const sessionId = searchParams.get("session_id");
-
-      if (paymentStatus === "success" && sessionId) {
-        verifyAndLoad(sessionId);
-      } else if (paymentStatus === "cancelled") {
-        toast.error("Payment was cancelled.");
-        setSearchParams({});
-        loadBook();
-      } else {
-        loadBook();
-      }
+    if (!bookId) return;
+    const paymentStatus = searchParams.get("payment");
+    const sessionId = searchParams.get("session_id");
+    if (paymentStatus === "success" && sessionId) {
+      verifyAndLoad(sessionId);
+    } else if (paymentStatus === "cancelled") {
+      toast.error("Payment was cancelled.");
+      setSearchParams({});
+      loadBook();
+    } else {
+      loadBook();
     }
   }, [bookId]);
 
   const verifyAndLoad = async (sessionId: string) => {
     setIsVerifying(true);
     try {
-      const { data, error } = await supabase.functions.invoke("verify-payment", {
-        body: { sessionId },
-      });
-
+      const { data, error } = await supabase.functions.invoke("verify-payment", { body: { sessionId } });
       if (error) throw error;
-
-      if (data?.success) {
-        setShowSuccessModal(true);
-      } else {
-        toast.error("Payment not confirmed yet. Please try refreshing.");
-      }
-    } catch (err: any) {
-      console.error("Verification error:", err);
+      if (data?.success) setShowSuccessModal(true);
+      else toast.error("Payment not confirmed yet. Please try refreshing.");
+    } catch {
       toast.error("Could not verify payment. Please refresh the page.");
     } finally {
       setSearchParams({});
@@ -78,40 +83,58 @@ export default function BookReader() {
     }
   };
 
+  const loadContentUrl = async (bookData: any) => {
+    if (bookData.product_type === "video") {
+      const { data: { publicUrl } } = supabase.storage.from("book-videos").getPublicUrl(bookData.pdf_url);
+      setPdfUrl(publicUrl);
+    } else {
+      const { data: signedData } = await supabase.storage.from("book-pdfs").createSignedUrl(bookData.pdf_url, 3600);
+      if (signedData?.signedUrl) setPdfUrl(signedData.signedUrl);
+    }
+  };
+
   const loadBook = async () => {
+    setIsLoading(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
       setCurrentUserId(user?.id || null);
 
-      const { data: bookData, error: bookError } = await supabase
-        .from("books")
-        .select("*")
-        .eq("id", bookId)
-        .single();
-
+      const { data: bookData, error: bookError } = await supabase.from("books").select("*").eq("id", bookId).single();
       if (bookError) throw bookError;
       setBook(bookData);
 
-      // Load seller name
-      const { data: sellerProfile } = await supabase
-        .from("profiles")
-        .select("name")
-        .eq("id", bookData.author_id)
-        .single();
-      if (sellerProfile) setSellerName(sellerProfile.name);
+      const [
+        { data: sellerProfile },
+        { data: storeData },
+        { data: varData },
+        { data: revData },
+        { data: images },
+        { data: relData },
+      ] = await Promise.all([
+        supabase.from("profiles").select("name").eq("id", bookData.author_id).maybeSingle(),
+        db.from("seller_stores").select("id, store_name, store_slug, is_verified, is_active, policies, location_state").eq("user_id", bookData.author_id).maybeSingle(),
+        db.from("product_variants").select("*").eq("product_id", bookId).eq("is_active", true).order("display_order"),
+        db.from("product_reviews").select("*").eq("product_id", bookId).eq("is_hidden", false).order("created_at", { ascending: false }),
+        supabase.from("product_images").select("image_url").eq("book_id", bookId!).order("display_order"),
+        db.from("books").select("id, title, price, is_free, cover_image_url, category, product_type").eq("is_approved", true).eq("is_archived", false).eq("category", bookData.category).neq("id", bookId!).limit(4),
+      ]);
 
-      // Load product images
-      const { data: images } = await supabase
-        .from("product_images")
-        .select("image_url")
-        .eq("book_id", bookId!)
-        .order("display_order");
+      if (sellerProfile) setSellerName(sellerProfile.name);
+      if (storeData?.is_active) setSellerStore(storeData);
       if (images) setProductImages(images.map((i: any) => i.image_url));
+      if (relData) setRelatedProducts(relData);
+      if (varData && varData.length > 0) {
+        setVariants(varData);
+        setSelectedVariantId((prev) => prev || varData[0].id);
+      } else {
+        setVariants([]);
+        setSelectedVariantId(null);
+      }
+      if (revData) setReviews(revData);
 
       let hasAccess = false;
       if (user) {
-        const isAuthor = bookData.author_id === user.id;
-        if (isAuthor || bookData.is_free) {
+        if (bookData.author_id === user.id || bookData.is_free) {
           hasAccess = true;
         } else {
           const { data: purchase } = await supabase
@@ -126,51 +149,18 @@ export default function BookReader() {
             setPurchaseRecord(purchase);
           }
         }
-        setHasPurchased(hasAccess);
-
-        if (hasAccess && bookData.pdf_url) {
-          await loadContentUrl(bookData);
-        }
-      } else {
-        if (bookData.is_free && bookData.pdf_url) {
-          await loadContentUrl(bookData);
-          setHasPurchased(true);
-        }
+      } else if (bookData.is_free) {
+        hasAccess = true;
       }
 
-      // For paid books without access, load preview URL
-      if (!hasAccess && !bookData.is_free && bookData.pdf_url && !bookData.requires_delivery) {
-        await loadContentUrl(bookData, true);
+      setHasPurchased(hasAccess);
+      if (bookData.pdf_url && (hasAccess || (!bookData.is_free && !bookData.requires_delivery))) {
+        await loadContentUrl(bookData);
       }
-    } catch (error: any) {
-      console.error("Error loading book:", error);
-      toast.error("Failed to load book");
+    } catch {
+      toast.error("Failed to load listing details");
     } finally {
       setIsLoading(false);
-    }
-  };
-
-  const loadContentUrl = async (bookData: any, _previewOnly = false) => {
-    if (bookData.product_type === "video") {
-      const { data: { publicUrl } } = supabase.storage
-        .from("book-videos")
-        .getPublicUrl(bookData.pdf_url);
-      setPdfUrl(publicUrl);
-    } else {
-      const { data: signedData, error: signedError } = await supabase.storage
-        .from("book-pdfs")
-        .createSignedUrl(bookData.pdf_url, 3600);
-      if (!signedError && signedData?.signedUrl) {
-        setPdfUrl(signedData.signedUrl);
-      }
-    }
-  };
-
-  const handlePurchaseClick = () => {
-    if (book.requires_delivery) {
-      setShowDeliveryDialog(true);
-    } else {
-      handlePurchase();
     }
   };
 
@@ -183,25 +173,22 @@ export default function BookReader() {
         navigate("/auth");
         return;
       }
-
       const { data: sessionData, error } = await supabase.functions.invoke("create-checkout", {
-        body: { bookId, deliveryInfo: deliveryData },
+        body: { bookId, variantId: selectedVariantId, quantity, deliveryInfo: deliveryData },
       });
-
       if (error) throw error;
+      if (sessionData?.freeOrder) {
+        toast.success("Free resource unlocked!");
+        await loadBook();
+        return;
+      }
       if (sessionData?.url) window.open(sessionData.url, "_blank");
     } catch (error: any) {
-      console.error("Error creating checkout:", error);
       toast.error(error.message || "Failed to create checkout");
     } finally {
       setIsPurchasing(false);
       setShowDeliveryDialog(false);
     }
-  };
-
-  const handleDeliverySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await handlePurchase(deliveryInfo);
   };
 
   const handleDownload = async () => {
@@ -215,23 +202,17 @@ export default function BookReader() {
       link.click();
       document.body.removeChild(link);
       toast.success("Download started!");
-    } catch (error: any) {
-      console.error("Error downloading:", error);
+    } catch {
       toast.error("Failed to download");
     }
   };
 
-  const isPhysicalProduct = book?.requires_delivery;
-  const isDigitalContent = !isPhysicalProduct && book;
-
   if (isLoading || isVerifying) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="text-center">
-          <div className="w-16 h-16 rounded-full border-4 border-primary border-t-transparent animate-spin mx-auto mb-4" />
-          <p className="text-muted-foreground">
-            {isVerifying ? "Verifying your payment..." : "Loading..."}
-          </p>
+        <div className="text-center space-y-3">
+          <div className="w-12 h-12 rounded-full border-4 border-primary border-t-transparent animate-spin mx-auto" />
+          <p className="text-sm text-muted-foreground">{isVerifying ? "Confirming payment & securing Escrow..." : "Loading product..."}</p>
         </div>
       </div>
     );
@@ -239,289 +220,441 @@ export default function BookReader() {
 
   if (!book) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="text-center">
-          <p className="text-muted-foreground">Product not found</p>
-          <Button onClick={() => navigate("/marketplace")} className="mt-4">Back to Marketplace</Button>
-        </div>
+      <div className="min-h-screen bg-background flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <Package className="w-12 h-12 text-muted-foreground/40" />
+        <p className="text-lg font-semibold">Listing not found</p>
+        <Button onClick={() => navigate("/marketplace")}>Back to Marketplace</Button>
       </div>
     );
   }
 
-  return (
-    <div className="min-h-screen bg-background">
-      <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
-        {/* Nav */}
-        <div className="flex items-center justify-between mb-6">
-          <Button variant="ghost" onClick={() => navigate("/marketplace")} className="hover:bg-primary/5">
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back to Marketplace
-          </Button>
-          <Button variant="outline" onClick={() => navigate("/my-orders")} className="gap-2 text-sm">
-            <Package className="w-4 h-4" />
-            My Orders
-          </Button>
-        </div>
+  const isPhysicalProduct = Boolean(book.requires_delivery);
+  const activeVariant = variants.find((v) => v.id === selectedVariantId);
+  const activePrice = book.is_free ? 0 : activeVariant ? Number(activeVariant.price) : Number(book.price || 0);
+  const compareAt = activeVariant?.compare_at_price || book.compare_at_price;
+  const activeStock = activeVariant ? Number(activeVariant.stock_quantity ?? 0) : Number(book.stock_quantity ?? 0);
+  const outOfStock = (isPhysicalProduct || Boolean(activeVariant)) && activeStock <= 0;
+  const discountPct = compareAt && Number(compareAt) > activePrice ? Math.round(((Number(compareAt) - activePrice) / Number(compareAt)) * 100) : 0;
 
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-8">
-          {/* Left: Media */}
-          <div className="lg:col-span-2">
-            {isPhysicalProduct ? (
-              <ImageGallery
-                images={productImages}
-                coverImage={book.cover_image_url}
-                title={book.title}
-              />
+  return (
+    <div className="min-h-screen bg-background pb-14">
+      <header className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0 text-xs text-muted-foreground">
+            <Button variant="ghost" size="sm" onClick={() => navigate("/marketplace")}>
+              <ArrowLeft className="mr-1.5 h-4 w-4" /> Marketplace
+            </Button>
+            <ChevronRight className="w-3.5 h-3.5 shrink-0 hidden sm:block" />
+            <span className="truncate hidden sm:block">{book.category}</span>
+            <ChevronRight className="w-3.5 h-3.5 shrink-0 hidden md:block" />
+            <span className="truncate font-medium text-foreground hidden md:block max-w-xs">{book.title}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => navigate("/cart")} className="relative">
+              <ShoppingCart className="w-4 h-4 sm:mr-1.5" /> <span className="hidden sm:inline">Cart</span>
+              {cartCount > 0 && <Badge className="ml-1 h-5 px-1.5 text-[10px]">{cartCount}</Badge>}
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => navigate("/my-orders")}>
+              <Package className="w-4 h-4 sm:mr-1.5" /> <span className="hidden sm:inline">My Orders</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-8">
+        {/* Product Top Split Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          {/* Left 5 cols: Media Gallery */}
+          <div className="lg:col-span-5 lg:sticky lg:top-20">
+            {productImages.length > 0 || isPhysicalProduct ? (
+              <ImageGallery images={productImages} coverImage={book.cover_image_url} title={book.title} />
             ) : (
-              <Card className="overflow-hidden rounded-2xl border-0 shadow-lg">
-                <div className="aspect-[3/4] relative bg-muted">
+              <Card className="overflow-hidden rounded-2xl border border-border/70 shadow-sm">
+                <div className="aspect-[4/3] relative bg-muted">
                   {book.cover_image_url ? (
                     <img src={book.cover_image_url} alt={book.title} className="w-full h-full object-cover" />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-primary/10 to-accent/10">
-                      <div className="text-7xl opacity-30">📚</div>
+                      <Package className="w-16 h-16 text-muted-foreground/30" />
                     </div>
                   )}
-                  {book.is_free && (
-                    <Badge className="absolute top-3 left-3 bg-accent text-accent-foreground font-bold text-xs px-3 py-1">
-                      FREE
-                    </Badge>
+                  {book.is_free && <Badge className="absolute top-3 left-3 font-bold">FREE</Badge>}
+                  {discountPct > 0 && !book.is_free && (
+                    <Badge className="absolute top-3 left-3 bg-emerald-500 text-white border-0">Save {discountPct}%</Badge>
                   )}
                 </div>
               </Card>
             )}
           </div>
 
-          {/* Right: Details */}
-          <div className="lg:col-span-3 space-y-6">
-            {/* Title & badges */}
-            <div>
-              <div className="flex flex-wrap gap-2 mb-3">
-                <Badge variant="secondary" className="text-xs">{book.category}</Badge>
-                <Badge variant="outline" className="text-xs">{book.product_type === "book" ? "📖 Book" : book.product_type === "video" ? "🎬 Video" : "📄 Material"}</Badge>
-                {book.book_type && <Badge variant="outline" className="text-xs">{book.book_type}</Badge>}
-                {isPhysicalProduct && <Badge className="bg-accent/20 text-accent border-accent/30 text-xs"><Package className="w-3 h-3 mr-1" /> Physical Item</Badge>}
-              </div>
-              <h1 className="text-3xl sm:text-4xl font-bold text-foreground leading-tight">{book.title}</h1>
-              <p className="text-muted-foreground mt-2">by <span className="text-primary font-medium">{sellerName}</span></p>
-            </div>
-
-            {/* Stats */}
-            <div className="flex items-center gap-6 text-sm text-muted-foreground">
-              <span className="flex items-center gap-1"><Eye className="w-4 h-4" /> {book.views_count} views</span>
-              <span className="flex items-center gap-1"><Download className="w-4 h-4" /> {book.downloads_count} downloads</span>
-            </div>
-
-            {/* Pricing */}
-            <Card className="p-5 rounded-xl bg-card/50 backdrop-blur-sm border border-border/50">
-              <div className="flex items-end justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground mb-1">Price</p>
-                  <p className="text-3xl font-bold text-primary">
-                    {book.is_free ? "Free" : `₦${book.price.toLocaleString()}`}
-                  </p>
-                  {book.requires_delivery && (
-                    <p className="flex items-center gap-1 text-sm text-muted-foreground mt-1">
-                      <Truck className="h-3 w-3" /> + ₦{book.delivery_fee?.toLocaleString()} delivery
-                    </p>
-                  )}
-                </div>
-                {book.stock_quantity != null && book.requires_delivery && (
-                  <p className="text-sm text-muted-foreground">
-                    {book.stock_quantity > 0 ? `${book.stock_quantity} in stock` : "Out of stock"}
-                  </p>
+          {/* Right 7 cols: Purchase & Trust Panel */}
+          <div className="lg:col-span-7 space-y-5">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="outline" className="text-xs">{book.category}</Badge>
+                <Badge variant="secondary" className="text-xs capitalize">{book.product_type?.replace(/_/g, " ")}</Badge>
+                {book.sku && <span className="text-[11px] font-mono text-muted-foreground">SKU: {book.sku}</span>}
+                {!book.is_free && (
+                  <Badge className="bg-emerald-500/15 text-emerald-600 border-0 text-[11px] gap-1">
+                    <ShieldCheck className="w-3 h-3" /> Escrow Protected
+                  </Badge>
                 )}
               </div>
 
-              <Separator className="my-4" />
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground leading-tight">{book.title}</h1>
+
+              <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+                {sellerStore ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/marketplace/store/${sellerStore.store_slug}`)}
+                    className="inline-flex items-center gap-1.5 text-primary font-semibold hover:underline"
+                  >
+                    <Store className="w-3.5 h-3.5" />
+                    {sellerStore.store_name}
+                    {sellerStore.is_verified && <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />}
+                  </button>
+                ) : (
+                  <span className="font-medium text-foreground">Sold by {sellerName}</span>
+                )}
+                <span className="flex items-center gap-1">
+                  <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
+                  <strong>{book.rating_average || 0}</strong> ({reviews.length} reviews)
+                </span>
+                <span className="flex items-center gap-1"><Eye className="w-3.5 h-3.5" /> {book.views_count || 0} views</span>
+              </div>
+            </div>
+
+            {/* Price & Purchase Card */}
+            <Card className="p-5 sm:p-6 border-border/80 space-y-5 shadow-sm">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex items-baseline gap-2.5">
+                  <span className="text-3xl font-extrabold text-primary">
+                    {book.is_free ? "Free" : `₦${activePrice.toLocaleString()}`}
+                  </span>
+                  {compareAt && Number(compareAt) > activePrice && !book.is_free && (
+                    <span className="text-base text-muted-foreground line-through">₦{Number(compareAt).toLocaleString()}</span>
+                  )}
+                </div>
+                {(isPhysicalProduct || activeVariant) && (
+                  <Badge variant={outOfStock ? "destructive" : "outline"} className="text-xs">
+                    {outOfStock ? "Out of stock" : `${activeStock} units available`}
+                  </Badge>
+                )}
+              </div>
+
+              {variants.length > 0 && (
+                <div className="space-y-2">
+                  <Label className="text-xs uppercase text-muted-foreground">Choose Option / Variant</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {variants.map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setSelectedVariantId(v.id)}
+                        className={`px-3 py-2 rounded-lg border text-xs font-medium transition-colors ${
+                          selectedVariantId === v.id
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border hover:border-primary/40"
+                        }`}
+                      >
+                        {v.name} — ₦{Number(v.price).toLocaleString()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {!hasPurchased && !book.is_free && (
+                <div className="flex items-center gap-4">
+                  <Label className="text-xs text-muted-foreground">Quantity:</Label>
+                  <div className="flex items-center gap-2">
+                    <Button type="button" variant="outline" size="icon" className="h-8 w-8" onClick={() => setQuantity((q) => Math.max(1, q - 1))}>
+                      <Minus className="w-3.5 h-3.5" />
+                    </Button>
+                    <span className="w-8 text-center text-sm font-bold">{quantity}</span>
+                    <Button type="button" variant="outline" size="icon" className="h-8 w-8" onClick={() => setQuantity((q) => Math.min(20, q + 1))}>
+                      <Plus className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              <Separator />
 
               {hasPurchased || book.is_free ? (
                 isPhysicalProduct ? (
                   <div className="space-y-3">
-                    <div className="flex items-center gap-3 text-sm text-emerald-600">
-                      <Star className="w-5 h-5" />
-                      <span className="font-medium">Order placed successfully! The seller has been notified.</span>
+                    <div className="flex items-center gap-2 text-sm text-emerald-600 font-medium">
+                      <CheckCircle2 className="w-5 h-5" /> Order placed and protected by STEM Genius Escrow.
                     </div>
-                    {purchaseRecord?.delivery_status && (
-                      <Badge variant="outline" className="text-xs">
-                        Delivery: {purchaseRecord.delivery_status}
-                      </Badge>
-                    )}
-                    <Button variant="outline" onClick={() => navigate("/my-orders")} className="w-full rounded-xl gap-2 mt-2">
-                      <Package className="w-4 h-4" />
-                      View My Orders
+                    <Button variant="outline" onClick={() => navigate("/my-orders")} className="w-full gap-2">
+                      <Package className="w-4 h-4" /> Track Order &amp; Escrow Status
                     </Button>
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    <Button onClick={handleDownload} className="w-full rounded-xl" size="lg">
-                      <Download className="mr-2 h-5 w-5" />
-                      Download {book.product_type === "video" ? "Video" : "PDF"}
-                    </Button>
-                    <Button variant="ghost" onClick={() => navigate("/my-orders")} className="w-full rounded-xl text-sm gap-2">
-                      <Package className="w-4 h-4" />
-                      View My Orders
+                  <div className="grid sm:grid-cols-2 gap-2.5">
+                    {pdfUrl && (
+                      <Button onClick={handleDownload} size="lg" className="w-full">
+                        <Download className="mr-2 h-4 w-4" />
+                        Download {book.product_type === "video" ? "Video" : "File"}
+                      </Button>
+                    )}
+                    <Button variant="outline" size="lg" onClick={() => navigate("/my-orders")} className="w-full">
+                      <Package className="mr-2 h-4 w-4" /> View My Orders
                     </Button>
                   </div>
                 )
               ) : (
-                <Button
-                  onClick={handlePurchaseClick}
-                  disabled={isPurchasing || (book.requires_delivery && book.stock_quantity <= 0)}
-                  className="w-full rounded-xl"
-                  size="lg"
-                >
-                  {isPurchasing ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin mr-2" />
-                      Processing...
-                    </>
-                  ) : (
-                    <>
-                      <ShoppingCart className="mr-2 h-5 w-5" />
-                      {book.requires_delivery ? "Order Now" : "Buy Now"} — ₦{book.price.toLocaleString()}
-                    </>
-                  )}
-                </Button>
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <Button
+                    onClick={() => (isPhysicalProduct ? setShowDeliveryDialog(true) : handlePurchase())}
+                    disabled={isPurchasing || outOfStock}
+                    size="lg"
+                    className="w-full"
+                  >
+                    <ShoppingCart className="mr-2 h-4 w-4" />
+                    {isPurchasing ? "Opening Stripe Checkout..." : `Buy Now — ₦${(activePrice * quantity).toLocaleString()}`}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="lg"
+                    disabled={outOfStock}
+                    className="w-full"
+                    onClick={() => {
+                      addToCart({
+                        bookId: book.id,
+                        variantId: activeVariant?.id || null,
+                        variantName: activeVariant?.name || null,
+                        title: book.title,
+                        price: activePrice,
+                        quantity,
+                        coverImage: book.cover_image_url,
+                        productType: book.product_type,
+                        requiresDelivery: isPhysicalProduct,
+                        deliveryFee: Number(book.delivery_fee || 0),
+                        sellerUserId: book.author_id,
+                        storeName: sellerStore?.store_name || sellerName,
+                      });
+                      toast.success("Added to cart");
+                    }}
+                  >
+                    <Plus className="mr-1.5 h-4 w-4" /> Add to Cart
+                  </Button>
+                </div>
               )}
+
+              {/* Quick Trust & Delivery Specs */}
+              <div className="grid sm:grid-cols-3 gap-2.5 pt-2 text-xs">
+                <div className="p-2.5 rounded-lg bg-muted/40 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span>Escrow Protected Payment</span>
+                </div>
+                <div className="p-2.5 rounded-lg bg-muted/40 flex items-center gap-2">
+                  {isPhysicalProduct ? <Truck className="w-4 h-4 text-primary shrink-0" /> : <Clock className="w-4 h-4 text-primary shrink-0" />}
+                  <span>{isPhysicalProduct ? `Shipping: ₦${Number(book.delivery_fee || 0).toLocaleString()}` : "Instant / Tracked Delivery"}</span>
+                </div>
+                <div className="p-2.5 rounded-lg bg-muted/40 flex items-center gap-2">
+                  <RotateCcw className="w-4 h-4 text-primary shrink-0" />
+                  <span>Dispute &amp; Stripe Refund Support</span>
+                </div>
+              </div>
             </Card>
 
-            {/* Description */}
-            {book.description && (
-              <Card className="p-5 rounded-xl">
-                <h2 className="text-lg font-semibold mb-3 text-foreground">About this {isPhysicalProduct ? "product" : "book"}</h2>
-                <p className="text-muted-foreground whitespace-pre-wrap leading-relaxed">{book.description}</p>
-              </Card>
-            )}
-
-            {/* Preview Video */}
-            {book.video_url && (
-              <Card className="p-5 rounded-xl">
-                <h2 className="text-lg font-semibold mb-3 text-foreground">Preview Video</h2>
-                <div className="aspect-video bg-muted rounded-lg overflow-hidden">
-                  <video controls className="w-full h-full">
-                    <source src={book.video_url} type="video/mp4" />
-                  </video>
-                </div>
-              </Card>
-            )}
-
-            {/* Content Preview / Full Access */}
-            {isDigitalContent && pdfUrl && (
-              <Card className="p-5 rounded-xl">
-                {hasPurchased || book.is_free ? (
-                  <>
-                    <h2 className="text-lg font-semibold mb-3 text-foreground">
-                      {book.product_type === "video" ? "Watch Online" : "Read Online"}
-                    </h2>
-                    <div className="aspect-[16/10] bg-muted rounded-lg overflow-hidden">
-                      {book.product_type === "video" ? (
-                        <video controls className="w-full h-full">
-                          <source src={pdfUrl} type="video/mp4" />
-                        </video>
-                      ) : (
-                        <iframe src={pdfUrl} className="w-full h-full" title="Book Content" />
-                      )}
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="flex items-center justify-between mb-3">
-                      <h2 className="text-lg font-semibold text-foreground">Preview</h2>
-                      <Badge variant="outline" className="text-xs gap-1">
-                        <Lock className="w-3 h-3" /> Pages 1–2 only
-                      </Badge>
-                    </div>
-                    <div className="relative aspect-[16/10] bg-muted rounded-lg overflow-hidden">
-                      {book.product_type === "video" ? (
-                        <video controls className="w-full h-full" controlsList="nodownload">
-                          <source src={pdfUrl} type="video/mp4" />
-                        </video>
-                      ) : (
-                        <iframe
-                          src={`${pdfUrl}#page=1`}
-                          className="w-full h-full"
-                          title="Book Preview"
-                        />
-                      )}
-                      <div className="absolute bottom-0 left-0 right-0 h-32 bg-gradient-to-t from-background via-background/90 to-transparent flex items-end justify-center pb-4">
-                        <Button onClick={handlePurchaseClick} className="rounded-xl gap-2 shadow-lg">
-                          <Lock className="w-4 h-4" />
-                          Purchase to unlock full content
-                        </Button>
-                      </div>
-                    </div>
-                  </>
-                )}
+            {/* Escrow Guarantee Box */}
+            {!book.is_free && (
+              <Card className="p-4 border-emerald-500/30 bg-emerald-500/5 text-xs space-y-1.5">
+                <p className="font-bold text-emerald-600 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4" /> How STEM Genius Escrow Protects Both Buyer &amp; Seller
+                </p>
+                <p className="text-muted-foreground leading-relaxed">
+                  For physical items and services, your payment is safely processed by Stripe and held in Escrow until you confirm delivery (or the 3-day inspection window completes). If an issue occurs, opening a dispute freezes Escrow immediately for admin resolution or Stripe refund.
+                </p>
               </Card>
             )}
           </div>
         </div>
-      </div>
 
-      {/* Success Modal */}
-      <PurchaseSuccessModal
-        open={showSuccessModal}
-        onOpenChange={setShowSuccessModal}
-        book={book}
-        onDownload={handleDownload}
-      />
+        {/* Modern Tabbed Details Below Fold */}
+        <Tabs defaultValue="overview" className="space-y-4">
+          <TabsList className="w-full justify-start overflow-x-auto">
+            <TabsTrigger value="overview">Description &amp; Specs</TabsTrigger>
+            {(pdfUrl || book.video_url || book.audio_url) && <TabsTrigger value="preview">Media &amp; Content Preview</TabsTrigger>}
+            <TabsTrigger value="reviews">Customer Reviews ({reviews.length})</TabsTrigger>
+            <TabsTrigger value="policies">Escrow &amp; Store Policies</TabsTrigger>
+          </TabsList>
 
-      {/* Delivery Dialog */}
+          <TabsContent value="overview">
+            <Card className="p-6 space-y-4">
+              <h2 className="text-lg font-bold">Product Overview</h2>
+              <p className="text-sm text-muted-foreground whitespace-pre-wrap leading-relaxed">
+                {book.description || "No detailed description provided by seller."}
+              </p>
+              {(book.tags?.length > 0 || book.weight_kg || book.delivery_method || book.turnaround_days) && (
+                <div className="grid sm:grid-cols-3 gap-3 pt-4 border-t border-border text-xs">
+                  {book.delivery_method && <div><span className="text-muted-foreground block">Delivery Method</span><strong>{book.delivery_method}</strong></div>}
+                  {book.turnaround_days && <div><span className="text-muted-foreground block">Estimated Turnaround</span><strong>{book.turnaround_days} day(s)</strong></div>}
+                  {book.weight_kg && <div><span className="text-muted-foreground block">Weight</span><strong>{book.weight_kg} kg</strong></div>}
+                </div>
+              )}
+            </Card>
+          </TabsContent>
+
+          {(pdfUrl || book.video_url || book.audio_url) && (
+            <TabsContent value="preview" className="space-y-4">
+              {book.audio_url && (hasPurchased || book.is_free) && (
+                <Card className="p-5 space-y-2">
+                  <h3 className="font-bold text-sm">Audio Player</h3>
+                  <audio controls className="w-full" src={book.audio_url} />
+                </Card>
+              )}
+              {book.video_url && (
+                <Card className="p-5 space-y-2">
+                  <h3 className="font-bold text-sm">Video Preview</h3>
+                  <div className="aspect-video bg-muted rounded-lg overflow-hidden">
+                    <video controls className="w-full h-full"><source src={book.video_url} type="video/mp4" /></video>
+                  </div>
+                </Card>
+              )}
+              {pdfUrl && (
+                <Card className="p-5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-bold text-sm">{hasPurchased || book.is_free ? "Full Content Viewer" : "Preview"}</h3>
+                    {!hasPurchased && !book.is_free && <Badge variant="outline" className="text-xs"><Lock className="w-3 h-3 mr-1" /> Preview Mode</Badge>}
+                  </div>
+                  <div className="aspect-[16/10] bg-muted rounded-lg overflow-hidden relative">
+                    <iframe src={hasPurchased || book.is_free ? pdfUrl : `${pdfUrl}#page=1`} className="w-full h-full" title="Content" />
+                  </div>
+                </Card>
+              )}
+            </TabsContent>
+          )}
+
+          <TabsContent value="reviews">
+            <Card className="p-6 space-y-4">
+              {currentUserId && hasPurchased && currentUserId !== book.author_id && (
+                <div className="p-4 rounded-xl bg-muted/40 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span>Your Rating:</span>
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button key={n} type="button" onClick={() => setReviewRating(n)}>
+                        <Star className={`w-4 h-4 ${n <= reviewRating ? "text-amber-500 fill-amber-500" : "text-muted-foreground"}`} />
+                      </button>
+                    ))}
+                  </div>
+                  <Textarea rows={2} placeholder="Write your review..." value={reviewComment} onChange={(e) => setReviewComment(e.target.value)} />
+                  <Button
+                    size="sm"
+                    disabled={submittingReview}
+                    onClick={async () => {
+                      setSubmittingReview(true);
+                      try {
+                        const { error } = await db.from("product_reviews").upsert({
+                          product_id: book.id,
+                          buyer_id: currentUserId,
+                          rating: reviewRating,
+                          comment: reviewComment.trim() || null,
+                          is_verified_purchase: true,
+                        }, { onConflict: "product_id,buyer_id" });
+                        if (error) throw error;
+                        toast.success("Review submitted!");
+                        setReviewComment("");
+                        await loadBook();
+                      } catch (err: any) {
+                        toast.error(err.message || "Could not submit review");
+                      } finally {
+                        setSubmittingReview(false);
+                      }
+                    }}
+                  >
+                    Submit Review
+                  </Button>
+                </div>
+              )}
+              {reviews.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No reviews yet.</p>
+              ) : (
+                <div className="space-y-3">
+                  {reviews.map((r) => (
+                    <div key={r.id} className="p-3.5 rounded-lg border border-border/60 text-xs space-y-1">
+                      <div className="flex justify-between">
+                        <span className="font-semibold">{"⭐".repeat(r.rating)} {r.is_verified_purchase ? "· Verified Buyer" : ""}</span>
+                        <span className="text-muted-foreground">{new Date(r.created_at).toLocaleDateString()}</span>
+                      </div>
+                      {r.comment && <p className="text-muted-foreground">{r.comment}</p>}
+                      {r.seller_reply && <p className="bg-primary/5 p-2 rounded"><strong>Seller:</strong> {r.seller_reply}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="policies">
+            <Card className="p-6 space-y-3 text-xs">
+              <p><strong>Return Policy:</strong> {book.return_policy || sellerStore?.policies?.returns || "Covered by STEM Genius Buyer & Seller Escrow Guarantee."}</p>
+              <p><strong>Shipping &amp; Fulfilment:</strong> {sellerStore?.policies?.shipping || "Tracked dispatch from seller; buyer confirms receipt before Escrow payout release."}</p>
+            </Card>
+          </TabsContent>
+        </Tabs>
+
+        {relatedProducts.length > 0 && (
+          <section className="space-y-3 pt-4">
+            <h2 className="text-lg font-bold">More in {book.category}</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {relatedProducts.map((rp) => (
+                <Card key={rp.id} className="overflow-hidden cursor-pointer hover:border-primary/40" onClick={() => navigate(`/marketplace/book/${rp.id}`)}>
+                  <div className="aspect-[16/10] bg-muted">
+                    {rp.cover_image_url && <img src={rp.cover_image_url} alt={rp.title} className="w-full h-full object-cover" />}
+                  </div>
+                  <div className="p-3">
+                    <h3 className="font-bold text-xs line-clamp-1">{rp.title}</h3>
+                    <p className="text-xs font-extrabold text-primary mt-1">{rp.is_free ? "Free" : `₦${Number(rp.price).toLocaleString()}`}</p>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          </section>
+        )}
+      </main>
+
+      <PurchaseSuccessModal open={showSuccessModal} onOpenChange={setShowSuccessModal} book={book} onDownload={handleDownload} />
+
       <Dialog open={showDeliveryDialog} onOpenChange={setShowDeliveryDialog}>
         <DialogContent className="rounded-2xl">
           <DialogHeader>
-            <DialogTitle className="text-xl">Delivery Information</DialogTitle>
-            <DialogDescription>Enter your delivery details to complete this order</DialogDescription>
+            <DialogTitle>Escrow-Protected Delivery Checkout</DialogTitle>
+            <DialogDescription>Payment is held securely in Escrow until delivery is confirmed.</DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleDeliverySubmit} className="space-y-4">
+          <form onSubmit={(e) => { e.preventDefault(); handlePurchase(deliveryInfo); }} className="space-y-4">
             <div>
-              <Label htmlFor="address">Street Address</Label>
-              <Input id="address" value={deliveryInfo.address} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, address: e.target.value })} required placeholder="123 Main Street" />
+              <Label>Street Address *</Label>
+              <Input value={deliveryInfo.address} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, address: e.target.value })} required />
             </div>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <Label htmlFor="city">City</Label>
-                <Input id="city" value={deliveryInfo.city} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, city: e.target.value })} required />
+                <Label>City *</Label>
+                <Input value={deliveryInfo.city} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, city: e.target.value })} required />
               </div>
               <div>
-                <Label htmlFor="state">State</Label>
-                <Input id="state" value={deliveryInfo.state} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, state: e.target.value })} required />
+                <Label>State *</Label>
+                <Input value={deliveryInfo.state} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, state: e.target.value })} required />
               </div>
             </div>
             <div>
-              <Label htmlFor="phone">Phone Number</Label>
-              <Input id="phone" type="tel" value={deliveryInfo.phone} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, phone: e.target.value })} required placeholder="+234..." />
+              <Label>Phone Number *</Label>
+              <Input type="tel" value={deliveryInfo.phone} onChange={(e) => setDeliveryInfo({ ...deliveryInfo, phone: e.target.value })} required />
             </div>
-            <Card className="p-4 bg-muted/50 rounded-xl">
-              <div className="flex justify-between text-sm mb-2">
-                <span className="text-muted-foreground">Product</span>
-                <span>₦{book?.price.toLocaleString()}</span>
-              </div>
-              <div className="flex justify-between text-sm mb-2">
-                <span className="text-muted-foreground">Delivery</span>
-                <span>₦{book?.delivery_fee?.toLocaleString()}</span>
-              </div>
-              <Separator className="my-2" />
-              <div className="flex justify-between font-bold text-lg">
-                <span>Total</span>
-                <span className="text-primary">₦{((book?.price || 0) + (book?.delivery_fee || 0)).toLocaleString()}</span>
-              </div>
-            </Card>
-            <Button type="submit" className="w-full rounded-xl" size="lg" disabled={isPurchasing}>
-              {isPurchasing ? "Processing..." : "Proceed to Payment"}
+            <Button type="submit" className="w-full" size="lg" disabled={isPurchasing}>
+              {isPurchasing ? "Redirecting to Stripe..." : `Pay ₦${(activePrice * quantity + Number(book.delivery_fee || 0) * quantity).toLocaleString()} with Escrow`}
             </Button>
           </form>
         </DialogContent>
       </Dialog>
 
-      {/* Buyer-Seller Chat (only after purchase) */}
       {hasPurchased && purchaseRecord && currentUserId && currentUserId !== book.author_id && (
-        <OrderChat
-          purchaseId={purchaseRecord.id}
-          currentUserId={currentUserId}
-          otherUserName={sellerName}
-        />
+        <OrderChat purchaseId={purchaseRecord.id} currentUserId={currentUserId} otherUserName={sellerName} />
       )}
     </div>
   );

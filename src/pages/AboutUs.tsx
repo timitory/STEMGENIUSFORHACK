@@ -5,13 +5,9 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { 
   GraduationCap, Target, Eye, Heart, Sparkles, BookOpen, 
-  Users, Video, ArrowRight, ArrowLeft, CheckCircle2, 
-  Lightbulb, ShieldCheck, Compass, Award, Quote, Code, 
-  Stethoscope, Palette, Bot, ExternalLink
+  Users, Video, ArrowRight, CheckCircle2, 
+  Lightbulb, Compass, Award, Stethoscope, Bot, Layers
 } from "lucide-react";
-
-import founderImg from "@/assets/founder-toriola-paul.png";
-import cofounderImg from "@/assets/cofounder-kafayat-adeneye.jpg";
 
 export default function AboutUs() {
   const navigate = useNavigate();
@@ -19,13 +15,6 @@ export default function AboutUs() {
   useEffect(() => {
     window.scrollTo(0, 0);
   }, []);
-
-  const scrollToFounders = () => {
-    const el = document.getElementById("founders");
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth" });
-    }
-  };
 
   const coreValues = [
     {
@@ -126,10 +115,18 @@ export default function AboutUs() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={scrollToFounders}
+              onClick={() => navigate("/how-it-works")}
               className="text-xs sm:text-sm font-medium text-muted-foreground hover:text-foreground hidden sm:inline-flex"
             >
-              Founding Team
+              How It Works
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => navigate("/#faq")}
+              className="text-xs sm:text-sm font-medium text-muted-foreground hover:text-foreground hidden sm:inline-flex"
+            >
+              FAQ
             </Button>
             <Button
               size="sm"
@@ -179,11 +176,11 @@ export default function AboutUs() {
               <Button
                 size="lg"
                 variant="outline"
-                onClick={scrollToFounders}
+                onClick={() => navigate("/how-it-works")}
                 className="h-12 px-6 sm:px-8 text-sm sm:text-base font-semibold rounded-xl border-border/80 hover:bg-secondary/70 gap-2"
               >
-                <Users className="w-4 h-4 text-primary" />
-                Meet Our Team
+                <Compass className="w-4 h-4 text-primary" />
+                See How It Works
               </Button>
             </div>
           </div>
@@ -348,230 +345,68 @@ export default function AboutUs() {
           </div>
         </section>
 
-        {/* ── SECTION E: MEET THE FOUNDERS ────────────────────────────── */}
-        <section id="founders" className="py-16 sm:py-24 border-b border-border/40 scroll-mt-16">
+        {/* ── SECTION E: PLATFORM PILLARS ──────────────────────────────── */}
+        <section className="py-16 sm:py-24 border-b border-border/40">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
             <div className="text-center space-y-3 max-w-2xl mx-auto">
               <Badge variant="outline" className="border-primary/30 text-primary text-xs">
-                Leadership
+                Built For Real Study Workflows
               </Badge>
               <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-foreground">
-                Meet the Founders
+                How STEM Genius Supports Every Learner
               </h2>
               <p className="text-sm text-muted-foreground">
-                The multidisciplinary team bringing medical perspective, software engineering, and product design together to transform STEM education.
+                Designed around practical examination prep, live collaboration, and measurable academic growth across secondary, university, and clinical health-science disciplines.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-stretch">
-              {/* ── FOUNDER 1: TORIOLA TIMILEHIN PAUL ── */}
-              <Card className="glass-card border-border/70 rounded-3xl p-6 sm:p-8 flex flex-col justify-between shadow-2xl relative overflow-hidden">
-                <div className="space-y-6">
-                  {/* Photo & Role Header */}
-                  <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 text-center sm:text-left">
-                    <div className="relative w-32 h-32 sm:w-36 sm:h-36 shrink-0 rounded-2xl overflow-hidden border-2 border-primary/40 shadow-xl bg-slate-900">
-                      <img
-                        src={founderImg}
-                        alt="Toriola Timilehin Paul - Founder of STEM Genius"
-                        className="w-full h-full object-cover object-top"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5 pt-1">
-                      <Badge className="bg-primary/20 text-primary hover:bg-primary/30 border-primary/30 text-[11px] font-semibold uppercase tracking-wider">
-                        Founder, STEM Genius
-                      </Badge>
-                      <h3 className="text-xl sm:text-2xl font-extrabold text-foreground tracking-tight">
-                        Toriola Timilehin Paul
-                      </h3>
-                      <p className="text-xs font-medium text-muted-foreground">
-                        Medical Student (MBBS) • Software Developer • Educator
-                      </p>
-                      <div className="flex flex-wrap gap-1.5 pt-1 justify-center sm:justify-start">
-                        <span className="inline-flex items-center gap-1 text-[11px] text-primary bg-primary/10 px-2 py-0.5 rounded-md font-medium">
-                          <Stethoscope className="w-3 h-3" /> LASU MBBS
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[11px] text-purple-400 bg-purple-500/10 px-2 py-0.5 rounded-md font-medium">
-                          <Code className="w-3 h-3" /> Full-Stack Dev
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Biography */}
-                  <div className="space-y-3 text-xs sm:text-sm text-muted-foreground leading-relaxed pt-2 border-t border-border/40">
-                    <p>
-                      <strong className="text-foreground">Toriola Timilehin Paul</strong> is a medical student at Lagos State University pursuing a Bachelor of Medicine and Bachelor of Surgery (MBBS). He is passionate about software development, educational technology, and using technology to solve practical problems.
-                    </p>
-                    <p>
-                      His journey combines medicine, technology, and education. Having developed software skills before entering medical school, he brings a multidisciplinary perspective to building digital products that are useful, accessible, and centred on real user needs.
-                    </p>
-                    <p>
-                      His technical experience spans frontend and full-stack development, with exposure to JavaScript, React, Next.js, Vue, Node.js, MongoDB, Python, and REST APIs, alongside explorations in artificial intelligence and machine learning. His professional background includes technology training at GoMyCode and frontend engineering experience in the insurtech sector with PaddyCover.
-                    </p>
-                    <p>
-                      Beyond development, he is actively involved in student learning. Through his role as an academic coordinator in a medical-student fellowship, he has contributed to tutorials, learning resources, and revision initiatives—strengthening his conviction that accessible educational support makes a lasting difference.
-                    </p>
-                  </div>
-
-                  {/* Areas of Expertise */}
-                  <div className="space-y-2 pt-2">
-                    <h4 className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-primary" />
-                      Areas of Expertise & Contribution
-                    </h4>
-                    <div className="flex flex-wrap gap-1.5">
-                      {[
-                        "Software & Web Development",
-                        "Frontend & Full-Stack Engineering",
-                        "Educational Technology",
-                        "Technical Problem-Solving",
-                        "Student Learning & Tutorials",
-                        "AI-Powered Digital Solutions"
-                      ].map((item) => (
-                        <span
-                          key={item}
-                          className="text-[11px] bg-secondary/80 text-foreground px-2.5 py-1 rounded-lg border border-border/50"
-                        >
-                          {item}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              <Card className="glass-card border-border/70 rounded-2xl p-6 sm:p-7 space-y-3">
+                <div className="w-11 h-11 rounded-xl bg-primary/15 border border-primary/25 flex items-center justify-center text-primary">
+                  <Layers className="w-5 h-5" />
                 </div>
-
-                <div className="pt-6 mt-6 border-t border-border/40 text-[11px] text-muted-foreground">
-                  <span className="font-semibold text-foreground">Project Role:</span> Platform vision, full-stack architecture, technical problem-solving, and product direction.
-                </div>
+                <h3 className="text-lg font-bold text-foreground">Unified Curriculum Ecosystem</h3>
+                <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                  Past CBT questions, AI homework &amp; voice tutors, live classrooms, and performance analytics live under one roof—eliminating fragmented tools and wasted study time.
+                </p>
+                <ul className="space-y-1.5 text-xs text-foreground/85 pt-1">
+                  <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> JAMB, WAEC, NECO &amp; University Library</li>
+                  <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> Real-time Challenge Arena &amp; Streaks</li>
+                </ul>
               </Card>
 
-              {/* ── FOUNDER 2: KAFAYAT ADENEYE ── */}
-              <Card className="glass-card border-border/70 rounded-3xl p-6 sm:p-8 flex flex-col justify-between shadow-2xl relative overflow-hidden">
-                <div className="space-y-6">
-                  {/* Photo & Role Header */}
-                  <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 text-center sm:text-left">
-                    <div className="relative w-32 h-32 sm:w-36 sm:h-36 shrink-0 rounded-2xl overflow-hidden border-2 border-accent/40 shadow-xl bg-slate-900">
-                      <img
-                        src={cofounderImg}
-                        alt="Kafayat Adeneye - Co-founder of STEM Genius"
-                        className="w-full h-full object-cover object-top"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5 pt-1">
-                      <Badge className="bg-accent/20 text-accent hover:bg-accent/30 border-accent/30 text-[11px] font-semibold uppercase tracking-wider">
-                        Co-founder
-                      </Badge>
-                      <h3 className="text-xl sm:text-2xl font-extrabold text-foreground tracking-tight">
-                        Kafayat Adeneye
-                      </h3>
-                      <p className="text-xs font-medium text-muted-foreground">
-                        Product Designer & AI Automator
-                      </p>
-                      <div className="flex flex-wrap gap-1.5 pt-1 justify-center sm:justify-start">
-                        <span className="inline-flex items-center gap-1 text-[11px] text-accent bg-accent/10 px-2 py-0.5 rounded-md font-medium">
-                          <Palette className="w-3 h-3" /> Product & UX Design
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md font-medium">
-                          BSc Physiology Undergraduate
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Biography */}
-                  <div className="space-y-3 text-xs sm:text-sm text-muted-foreground leading-relaxed pt-2 border-t border-border/40">
-                    <p>
-                      <strong className="text-foreground">Kafayat Adeneye</strong> is a co-founder of STEM Genius, contributing a product-focused perspective to the team's mission of making learning more accessible, engaging, and effective.
-                    </p>
-                    <p>
-                      As an undergraduate student studying BSc Physiology in the Faculty of Basic Medical Sciences and a Product Designer & AI Automator, she contributes to shaping the digital experience of STEM Genius and helping translate ideas into useful, intuitive product experiences.
-                    </p>
-                    <p>
-                      Her role centres on product design and AI automation. Depending on project requirements, her responsibilities include user-interface design, user-experience planning, user journey mapping, workflow design, and identifying opportunities to simplify processes through automation.
-                    </p>
-                    <p>
-                      Her contribution complements the technical development and product vision of STEM Genius, ensuring that the platform is consistently designed around students' needs. She shares the team's ambition to use technology to improve educational access and empower students to reach their academic potential.
-                    </p>
-                  </div>
-
-                  {/* Areas of Contribution */}
-                  <div className="space-y-2 pt-2">
-                    <h4 className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
-                      <Palette className="w-3.5 h-3.5 text-accent" />
-                      Areas of Contribution
-                    </h4>
-                    <div className="flex flex-wrap gap-1.5">
-                      {[
-                        "Product Design",
-                        "User-Interface (UI) Design",
-                        "User-Experience (UX) Planning",
-                        "Product Planning & Feature Organization",
-                        "AI Automation & Workflows",
-                        "Student Experience Optimization"
-                      ].map((item) => (
-                        <span
-                          key={item}
-                          className="text-[11px] bg-secondary/80 text-foreground px-2.5 py-1 rounded-lg border border-border/50"
-                        >
-                          {item}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
+              <Card className="glass-card border-border/70 rounded-2xl p-6 sm:p-7 space-y-3">
+                <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/25 flex items-center justify-center text-emerald-400">
+                  <Stethoscope className="w-5 h-5" />
                 </div>
+                <h3 className="text-lg font-bold text-foreground">Clinical &amp; 3D Practical Mastery</h3>
+                <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                  Medical and allied health students train with real Z-Anatomy 3D models, timed image-pinned Steeplechases, AI simulated patient OSCEs, ECG/X-ray interpretation, and Viva Voce oral exams.
+                </p>
+                <ul className="space-y-1.5 text-xs text-foreground/85 pt-1">
+                  <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> Educator-moderated image &amp; station banks</li>
+                  <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> Structured OSCE rubric diagnostics</li>
+                </ul>
+              </Card>
 
-                <div className="pt-6 mt-6 border-t border-border/40 text-[11px] text-muted-foreground">
-                  <span className="font-semibold text-foreground">Project Role:</span> UI/UX experience design, feature organization, workflow mapping, and AI automation.
+              <Card className="glass-card border-border/70 rounded-2xl p-6 sm:p-7 space-y-3">
+                <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/25 flex items-center justify-center text-sky-400">
+                  <Users className="w-5 h-5" />
                 </div>
+                <h3 className="text-lg font-bold text-foreground">Interactive Live Teaching &amp; Coaching</h3>
+                <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                  Educators and peer mentors lead two-way WebRTC live classrooms with polls, reactions, hand-raise queues, collaborative whiteboards, and composite session recordings.
+                </p>
+                <ul className="space-y-1.5 text-xs text-foreground/85 pt-1">
+                  <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> Public webinars or invite-link sessions</li>
+                  <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> Verified 1-on-1 Tutor Marketplace</li>
+                </ul>
               </Card>
             </div>
           </div>
         </section>
 
-        {/* ── SECTION F: FOUNDER'S NOTE ───────────────────────────────── */}
-        <section className="py-16 sm:py-24 border-b border-border/40 bg-gradient-to-b from-secondary/30 via-background to-secondary/20">
-          <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
-            <Card className="relative overflow-hidden p-8 sm:p-12 rounded-3xl border-border/80 glass-card shadow-2xl space-y-6">
-              <Quote className="w-12 h-12 text-primary/30 absolute top-6 right-6 pointer-events-none" />
-
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary text-xs font-semibold uppercase tracking-wider">
-                Founder's Message
-              </div>
-
-              <div className="space-y-4 text-sm sm:text-base md:text-lg text-foreground/90 leading-relaxed font-serif italic">
-                <p>
-                  “STEM Genius is more than a platform to me; it represents an opportunity to use technology to make learning easier and more accessible for students.
-                </p>
-                <p>
-                  As a student myself, I understand the importance of having the right resources, guidance, and support when preparing for examinations and navigating academic life.
-                </p>
-                <p>
-                  I want STEM Genius to grow into a platform where students can find what they need to learn, practise, connect, and improve.
-                </p>
-                <p>
-                  We are building with a clear purpose: to help students discover their potential and approach their academic journeys with greater confidence.”
-                </p>
-              </div>
-
-              <div className="pt-4 border-t border-border/50 flex items-center justify-between">
-                <div>
-                  <h4 className="font-bold text-base text-foreground not-italic font-sans">
-                    Toriola Timilehin Paul
-                  </h4>
-                  <p className="text-xs text-muted-foreground not-italic font-sans">
-                    Founder, STEM Genius
-                  </p>
-                </div>
-                <div className="w-10 h-10 rounded-full bg-primary/10 border border-primary/30 flex items-center justify-center text-primary not-italic font-sans font-bold text-xs">
-                  TP
-                </div>
-              </div>
-            </Card>
-          </div>
-        </section>
-
-        {/* ── SECTION G: OUR FUTURE ───────────────────────────────────── */}
+        {/* ── SECTION F: OUR VISION FORWARD ───────────────────────────── */}
         <section className="py-16 sm:py-24 border-b border-border/40 text-center">
           <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
             <Badge variant="outline" className="border-primary/30 text-primary text-xs uppercase tracking-wider">
@@ -666,9 +501,9 @@ export default function AboutUs() {
                   </Link>
                 </li>
                 <li>
-                  <a href="#founders" onClick={scrollToFounders} className="hover:text-primary transition-colors">
-                    Founding Team
-                  </a>
+                  <Link to="/how-it-works" className="hover:text-primary transition-colors">
+                    How It Works
+                  </Link>
                 </li>
                 <li>
                   <Link to="/dashboard" className="hover:text-primary transition-colors">

@@ -16,6 +16,7 @@ import { PastQuestionsManagement } from "@/components/admin/PastQuestionsManagem
 import { TutorVerificationManagement } from "@/components/admin/TutorVerificationManagement";
 import { VirtualClassesManagement } from "@/components/admin/VirtualClassesManagement";
 import { ClinicalEducatorStudio } from "@/components/clinical/ClinicalEducatorStudio";
+import { MarketplaceAdminManagement } from "@/components/admin/MarketplaceAdminManagement";
 import { toast } from "sonner";
 
 export default function AdminPortal() {
@@ -111,6 +112,8 @@ export default function AdminPortal() {
         return <PastQuestionsManagement onLogActivity={logActivity} />;
       case "clinical_lab":
         return <ClinicalEducatorStudio onLogActivity={logActivity} />;
+      case "marketplace_ops":
+        return <MarketplaceAdminManagement onLogActivity={logActivity} onRefreshParent={loadAllData} />;
       case "virtual_classes":
         return <VirtualClassesManagement onLogActivity={logActivity} />;
       case "content":
