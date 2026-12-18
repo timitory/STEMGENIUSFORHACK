@@ -81,6 +81,7 @@ serve(async (req) => {
           .from("marketplace_orders")
           .update({
             payment_status: "paid",
+            order_status: "paid",
             payment_reference: paymentRef,
             paid_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
@@ -121,6 +122,15 @@ serve(async (req) => {
           });
 
           if (!wasAlreadyPaid) {
+            await serviceClient.from("shipment_tracking_events").insert({
+              order_item_id: item.id,
+              order_id: order.id,
+              status: "payment_confirmed",
+              tracking_source: "system",
+              title: "Payment Confirmed & Protected in Escrow",
+              notes: item.fulfilment_type === "digital" ? "Digital content unlocked immediately." : "Seller notified to accept and prepare your order.",
+              actor_role: "system",
+            });
             const escrowNote =
               item.fulfilment_type === "digital"
                 ? `Instant digital sale settled (₦${Number(item.seller_net_amount).toLocaleString()} net).`

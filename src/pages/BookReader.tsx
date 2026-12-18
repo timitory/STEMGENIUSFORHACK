@@ -137,13 +137,15 @@ export default function BookReader() {
         if (bookData.author_id === user.id || bookData.is_free) {
           hasAccess = true;
         } else {
-          const { data: purchase } = await supabase
+          const { data: purchases } = await supabase
             .from("book_purchases")
             .select("*")
             .eq("book_id", bookId!)
             .eq("buyer_id", user.id)
             .eq("payment_status", "completed")
-            .maybeSingle();
+            .order("purchased_at", { ascending: false })
+            .limit(1);
+          const purchase = purchases?.[0] || null;
           if (purchase) {
             hasAccess = true;
             setPurchaseRecord(purchase);
@@ -365,7 +367,7 @@ export default function BookReader() {
                 </div>
               )}
 
-              {!hasPurchased && !book.is_free && (
+              {!book.is_free && (
                 <div className="flex items-center gap-4">
                   <Label className="text-xs text-muted-foreground">Quantity:</Label>
                   <div className="flex items-center gap-2">
@@ -382,30 +384,36 @@ export default function BookReader() {
 
               <Separator />
 
-              {hasPurchased || book.is_free ? (
-                isPhysicalProduct ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-2 text-sm text-emerald-600 font-medium">
-                      <CheckCircle2 className="w-5 h-5" /> Order placed and protected by STEM Genius Escrow.
-                    </div>
-                    <Button variant="outline" onClick={() => navigate("/my-orders")} className="w-full gap-2">
-                      <Package className="w-4 h-4" /> Track Order &amp; Escrow Status
+              {hasPurchased && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-xs sm:text-sm text-emerald-600 font-semibold">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      {isPhysicalProduct
+                        ? "You ordered this item previously. You can track past orders or reorder a new one below."
+                        : "You already have access to this digital resource."}
+                    </span>
+                    <Button size="sm" variant="outline" onClick={() => navigate("/my-orders")} className="h-8 text-xs gap-1.5">
+                      <Package className="w-3.5 h-3.5" /> Track Previous Orders
                     </Button>
                   </div>
-                ) : (
-                  <div className="grid sm:grid-cols-2 gap-2.5">
-                    {pdfUrl && (
-                      <Button onClick={handleDownload} size="lg" className="w-full">
-                        <Download className="mr-2 h-4 w-4" />
-                        Download {book.product_type === "video" ? "Video" : "File"}
-                      </Button>
-                    )}
-                    <Button variant="outline" size="lg" onClick={() => navigate("/my-orders")} className="w-full">
-                      <Package className="mr-2 h-4 w-4" /> View My Orders
+                  {!isPhysicalProduct && pdfUrl && (
+                    <Button onClick={handleDownload} size="sm" className="w-full sm:w-auto">
+                      <Download className="mr-2 h-4 w-4" />
+                      Download {book.product_type === "video" ? "Video" : "File"}
                     </Button>
-                  </div>
-                )
-              ) : (
+                  )}
+                </div>
+              )}
+
+              {book.is_free && !hasPurchased && pdfUrl && (
+                <Button onClick={handleDownload} size="lg" className="w-full">
+                  <Download className="mr-2 h-4 w-4" />
+                  Download Free {book.product_type === "video" ? "Video" : "File"}
+                </Button>
+              )}
+
+              {!book.is_free && (
                 <div className="grid sm:grid-cols-2 gap-3">
                   <Button
                     onClick={() => (isPhysicalProduct ? setShowDeliveryDialog(true) : handlePurchase())}
@@ -414,7 +422,11 @@ export default function BookReader() {
                     className="w-full"
                   >
                     <ShoppingCart className="mr-2 h-4 w-4" />
-                    {isPurchasing ? "Opening Stripe Checkout..." : `Buy Now — ₦${(activePrice * quantity).toLocaleString()}`}
+                    {isPurchasing
+                      ? "Opening Stripe Checkout..."
+                      : hasPurchased
+                        ? `Order Again — ₦${(activePrice * quantity).toLocaleString()}`
+                        : `Buy Now — ₦${(activePrice * quantity).toLocaleString()}`}
                   </Button>
                   <Button
                     type="button"
@@ -437,10 +449,10 @@ export default function BookReader() {
                         sellerUserId: book.author_id,
                         storeName: sellerStore?.store_name || sellerName,
                       });
-                      toast.success("Added to cart");
+                      toast.success(hasPurchased ? "Added new order to cart" : "Added to cart");
                     }}
                   >
-                    <Plus className="mr-1.5 h-4 w-4" /> Add to Cart
+                    <Plus className="mr-1.5 h-4 w-4" /> {hasPurchased ? "Add Again to Cart" : "Add to Cart"}
                   </Button>
                 </div>
               )}
