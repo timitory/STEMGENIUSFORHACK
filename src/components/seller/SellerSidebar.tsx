@@ -2,7 +2,7 @@ import { useState } from "react";
 import {
   LayoutDashboard, Grid, PackagePlus, FolderKanban, ShoppingBag, Boxes,
   Users, Store, Tag, Wallet, Banknote, BarChart3, Star, MessageSquare,
-  LifeBuoy, ShieldCheck, Settings, ChevronLeft, ChevronRight, ExternalLink, LogOut, Menu, X
+  LifeBuoy, ShieldCheck, Settings, ChevronLeft, ChevronRight, ExternalLink, LogOut, Menu, X, Truck
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +14,7 @@ export type SellerSection =
   | "products"
   | "collections"
   | "orders"
+  | "delivery_settings"
   | "inventory"
   | "customers"
   | "store"
@@ -32,7 +33,8 @@ export const SELLER_NAV_ITEMS: { id: SellerSection; label: string; icon: React.E
   { id: "catalogue", label: "Catalogue", icon: Grid },
   { id: "products", label: "Products", icon: PackagePlus },
   { id: "collections", label: "Collections", icon: FolderKanban },
-  { id: "orders", label: "Orders", icon: ShoppingBag },
+  { id: "orders", label: "Orders & Fulfilment", icon: ShoppingBag },
+  { id: "delivery_settings", label: "Delivery & Zones", icon: Truck },
   { id: "inventory", label: "Inventory", icon: Boxes },
   { id: "customers", label: "Customers", icon: Users },
   { id: "store", label: "My Store", icon: Store },

@@ -80,6 +80,7 @@ serve(async (req) => {
           .from("marketplace_orders")
           .update({
             payment_status: "paid",
+            order_status: "paid",
             payment_reference: paymentRef,
             paid_at: new Date().toISOString(),
           })
@@ -99,6 +100,15 @@ serve(async (req) => {
           await serviceClient.rpc("settle_marketplace_order_item", {
             p_order_item_id: item.id,
             p_payment_reference: paymentRef,
+          });
+          await serviceClient.from("shipment_tracking_events").insert({
+            order_item_id: item.id,
+            order_id: order.id,
+            status: "payment_confirmed",
+            tracking_source: "system",
+            title: "Payment Confirmed & Protected in Escrow",
+            notes: item.fulfilment_type === "digital" ? "Digital content unlocked." : "Seller notified to confirm and prepare order.",
+            actor_role: "system",
           });
           await serviceClient.from("notifications").insert({
             user_id: item.seller_user_id,

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Store, ShieldCheck, Package, Layers, Banknote, Scale, ScrollText,
-  CheckCircle2, XCircle, Eye, AlertTriangle, Loader2, Plus, Trash2, Star, RefreshCw, Mail, Lock
+  CheckCircle2, XCircle, Eye, AlertTriangle, Loader2, Plus, Trash2, Star, RefreshCw, Mail, Lock, Truck
 } from "lucide-react";
+import { AdminLogisticsTab } from "./AdminLogisticsTab";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -321,6 +322,7 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
           <TabsTrigger value="categories" className="text-xs"><Layers className="w-3.5 h-3.5 mr-1.5" /> Categories</TabsTrigger>
           <TabsTrigger value="payouts" className="text-xs"><Banknote className="w-3.5 h-3.5 mr-1.5" /> Commissions & Payouts</TabsTrigger>
           <TabsTrigger value="disputes" className="text-xs"><Scale className="w-3.5 h-3.5 mr-1.5" /> Disputes</TabsTrigger>
+          <TabsTrigger value="logistics" className="text-xs"><Truck className="w-3.5 h-3.5 mr-1.5" /> Delivery &amp; Logistics</TabsTrigger>
           <TabsTrigger value="audit" className="text-xs"><ScrollText className="w-3.5 h-3.5 mr-1.5" /> Audit Logs</TabsTrigger>
         </TabsList>
 
@@ -682,6 +684,11 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
               </Card>
             ))
           )}
+        </TabsContent>
+
+        {/* TAB 5B: DELIVERY & LOGISTICS */}
+        <TabsContent value="logistics">
+          <AdminLogisticsTab onLogActivity={onLogActivity} />
         </TabsContent>
 
         {/* TAB 6: AUDIT LOGS */}

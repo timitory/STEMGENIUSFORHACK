@@ -68,3 +68,6 @@ verify_jwt = false
 
 [functions.marketplace-escrow-ops]
 verify_jwt = false
+
+[functions.marketplace-delivery-ops]
+verify_jwt = false

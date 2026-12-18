@@ -30,6 +30,7 @@ import {
   upsertSellerStore,
 } from "@/lib/marketplaceService";
 import { SellerSection } from "./SellerSidebar";
+import { SellerFulfilmentManager } from "./SellerFulfilmentManager";
 
 const db = supabase as any;
 
@@ -263,202 +264,16 @@ export function SellerOperationsModule({
   }
 
   // =========================================================================
-  // ORDERS
+  // ORDERS & DELIVERY SETTINGS
   // =========================================================================
-  if (section === "orders") {
-    const filteredOrders = orderItems.filter((o) => {
-      if (orderStatusFilter !== "all" && o.fulfilment_status !== orderStatusFilter) return false;
-      if (orderSearch.trim()) {
-        const q = orderSearch.toLowerCase();
-        if (
-          !o.title_snapshot.toLowerCase().includes(q) &&
-          !(o.marketplace_orders?.order_number || "").toLowerCase().includes(q) &&
-          !(o.buyer_name || "").toLowerCase().includes(q)
-        ) {
-          return false;
-        }
-      }
-      return true;
-    });
-
-    const getStatusesForType = (fulfilmentType: string) => {
-      if (fulfilmentType === "physical") return ["processing", "dispatched", "delivered", "cancelled"];
-      if (fulfilmentType === "service") return ["accepted", "in_progress", "completed", "cancelled"];
-      if (fulfilmentType === "appointment") return ["booking_requested", "confirmed", "completed", "cancelled"];
-      return ["access_granted", "completed"];
-    };
-
+  if (section === "orders" || section === "delivery_settings") {
     return (
-      <div className="space-y-5">
-        <div>
-          <h2 className="text-2xl font-bold">Order & Fulfilment Management</h2>
-          <p className="text-sm text-muted-foreground">Track and fulfil physical, digital, service and appointment orders isolated to your store.</p>
-        </div>
-
-        <div className="flex flex-wrap gap-2.5">
-          <Input placeholder="Search order #, product or buyer..." className="max-w-xs h-9 text-xs" value={orderSearch} onChange={(e) => setOrderSearch(e.target.value)} />
-          <Select value={orderStatusFilter} onValueChange={setOrderStatusFilter}>
-            <SelectTrigger className="w-44 h-9 text-xs"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Fulfilment States</SelectItem>
-              <SelectItem value="pending">Pending</SelectItem>
-              <SelectItem value="processing">Processing</SelectItem>
-              <SelectItem value="dispatched">Dispatched</SelectItem>
-              <SelectItem value="delivered">Delivered</SelectItem>
-              <SelectItem value="access_granted">Access Granted</SelectItem>
-              <SelectItem value="in_progress">In Progress</SelectItem>
-              <SelectItem value="completed">Completed</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        {filteredOrders.length === 0 ? (
-          <Card className="p-10 text-center border-dashed">
-            <ShoppingBag className="w-10 h-10 mx-auto mb-2 text-muted-foreground/40" />
-            <p className="text-sm text-muted-foreground">No orders found matching your filters.</p>
-          </Card>
-        ) : (
-          <div className="space-y-3">
-            {filteredOrders.map((item) => {
-              const ord = item.marketplace_orders;
-              const draft = trackingDraft[item.id] || {
-                carrier: item.tracking_carrier || "",
-                number: item.tracking_number || "",
-              };
-              const opts = getStatusesForType(item.fulfilment_type);
-              return (
-                <Card key={item.id} className="p-4 border-border/70 space-y-3">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-mono text-muted-foreground">{ord?.order_number || item.id.slice(0, 8)}</span>
-                        <Badge variant={ord?.payment_status === "paid" ? "default" : "secondary"} className="text-[10px]">
-                          Payment: {ord?.payment_status || "pending"}
-                        </Badge>
-                        {item.escrow_status && (
-                          <Badge
-                            variant="outline"
-                            className={`text-[10px] gap-1 ${
-                              item.escrow_status === "released"
-                                ? "border-emerald-500/40 text-emerald-600 bg-emerald-500/10"
-                                : item.escrow_status === "frozen_dispute"
-                                  ? "border-rose-500/40 text-rose-600 bg-rose-500/10"
-                                  : item.escrow_status === "refunded"
-                                    ? "border-slate-500/40 text-slate-600 bg-slate-500/10"
-                                    : item.escrow_status === "release_scheduled"
-                                      ? "border-blue-500/40 text-blue-600 bg-blue-500/10"
-                                      : "border-amber-500/40 text-amber-600 bg-amber-500/10"
-                            }`}
-                          >
-                            {item.escrow_status === "released" ? (
-                              <ShieldCheck className="w-3 h-3" />
-                            ) : item.escrow_status === "release_scheduled" ? (
-                              <Clock className="w-3 h-3" />
-                            ) : (
-                              <Lock className="w-3 h-3" />
-                            )}
-                            {item.escrow_status === "held"
-                              ? "Escrow Held"
-                              : item.escrow_status === "release_scheduled"
-                                ? `Auto-Release ${item.escrow_release_at ? new Date(item.escrow_release_at).toLocaleDateString() : "Scheduled"}`
-                                : item.escrow_status === "released"
-                                  ? "Escrow Released"
-                                  : item.escrow_status === "frozen_dispute"
-                                    ? "Dispute Frozen"
-                                    : "Refunded"}
-                          </Badge>
-                        )}
-                        <Badge variant="outline" className="text-[10px] capitalize">{item.fulfilment_type}</Badge>
-                      </div>
-                      <h4 className="font-bold text-sm mt-1">
-                        {item.quantity}× {item.title_snapshot} {item.variant_name ? `(${item.variant_name})` : ""}
-                      </h4>
-                      <p className="text-xs text-muted-foreground">
-                        Buyer: {item.buyer_name || "Customer"} · {new Date(item.created_at).toLocaleString()}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-sm font-bold">₦{Number(item.line_total).toLocaleString()}</p>
-                      <p className="text-[11px] text-emerald-500">Net: ₦{Number(item.seller_net_amount).toLocaleString()}</p>
-                    </div>
-                  </div>
-
-                  {ord?.delivery_address && (
-                    <p className="text-xs bg-muted/40 p-2.5 rounded-lg text-muted-foreground">
-                      Delivery: {ord.delivery_address}, {ord.delivery_city}, {ord.delivery_state} · Phone: {ord.delivery_phone}
-                    </p>
-                  )}
-
-                  {ord?.payment_status === "paid" && (
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/60">
-                      <Select
-                        value={item.fulfilment_status}
-                        onValueChange={async (nextStatus) => {
-                          try {
-                            await updateOrderItemFulfilment({
-                              orderItemId: item.id,
-                              fulfilmentStatus: nextStatus,
-                              trackingCarrier: draft.carrier,
-                              trackingNumber: draft.number,
-                              legacyPurchaseId: item.legacy_purchase_id,
-                            });
-                            toast.success(`Order updated to ${nextStatus.replace(/_/g, " ")}`);
-                            await onRefresh();
-                          } catch (err: any) {
-                            toast.error(err.message || "Update failed");
-                          }
-                        }}
-                      >
-                        <SelectTrigger className="w-44 h-8 text-xs"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {opts.map((st) => (
-                            <SelectItem key={st} value={st}>{st.replace(/_/g, " ").toUpperCase()}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-
-                      {item.fulfilment_type === "physical" && (
-                        <>
-                          <Input
-                            placeholder="Courier / Carrier"
-                            className="w-36 h-8 text-xs"
-                            value={draft.carrier}
-                            onChange={(e) => setTrackingDraft((prev) => ({ ...prev, [item.id]: { ...draft, carrier: e.target.value } }))}
-                          />
-                          <Input
-                            placeholder="Tracking Number"
-                            className="w-40 h-8 text-xs"
-                            value={draft.number}
-                            onChange={(e) => setTrackingDraft((prev) => ({ ...prev, [item.id]: { ...draft, number: e.target.value } }))}
-                          />
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-8 text-xs"
-                            onClick={async () => {
-                              await updateOrderItemFulfilment({
-                                orderItemId: item.id,
-                                fulfilmentStatus: item.fulfilment_status === "pending" ? "dispatched" : item.fulfilment_status,
-                                trackingCarrier: draft.carrier,
-                                trackingNumber: draft.number,
-                                legacyPurchaseId: item.legacy_purchase_id,
-                              });
-                              toast.success("Tracking details saved");
-                              await onRefresh();
-                            }}
-                          >
-                            Save Tracking
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </Card>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      <SellerFulfilmentManager
+        mode={section}
+        seller={seller}
+        orderItems={orderItems}
+        onRefresh={onRefresh}
+      />
     );
   }
 

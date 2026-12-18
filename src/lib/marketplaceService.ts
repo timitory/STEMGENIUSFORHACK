@@ -771,3 +771,184 @@ export async function buyerConfirmOrderReceipt(orderItemId: string) {
     orderItemId,
   });
 }
+
+// ============================================================================
+// DELIVERY, FULFILMENT, RETURNS & MASKED ORDER CALLING HELPERS
+// ============================================================================
+
+export interface DeliveryAddress {
+  id: string;
+  user_id: string;
+  label: string;
+  recipient_name: string;
+  phone: string;
+  state: string;
+  lga: string | null;
+  city: string;
+  street_address: string;
+  estate: string | null;
+  landmark: string | null;
+  instructions: string | null;
+  is_default: boolean;
+}
+
+export interface SellerDeliverySettings {
+  id?: string;
+  seller_id?: string;
+  user_id?: string;
+  seller_arranged_enabled: boolean;
+  platform_logistics_enabled: boolean;
+  self_pickup_enabled: boolean;
+  express_enabled: boolean;
+  scheduled_enabled: boolean;
+  base_delivery_fee: number;
+  express_surcharge: number;
+  free_delivery_threshold: number | null;
+  preparation_hours: number;
+  standard_eta_days: string;
+  express_eta_days: string;
+  pickup_location: string | null;
+  pickup_instructions: string | null;
+  pickup_hours: string | null;
+  operating_days: string[];
+  food_cutoff_hour: number | null;
+}
+
+export interface DeliveryZone {
+  id: string;
+  zone_name: string;
+  state: string;
+  lga_or_city: string | null;
+  base_fee: number;
+  per_kg_fee: number;
+  express_fee: number | null;
+  min_days: number;
+  max_days: number;
+  is_active: boolean;
+}
+
+export async function invokeDeliveryOp(body: Record<string, any>) {
+  const { data, error } = await supabase.functions.invoke("marketplace-delivery-ops", { body });
+  if (error) throw error;
+  if (data?.error) throw new Error(data.error);
+  return data;
+}
+
+export async function quoteCheckoutDelivery(params: {
+  state: string;
+  sellerGroups: Array<{
+    sellerUserId: string;
+    method?: string;
+    speed?: string;
+    items: { price: number; quantity: number; deliveryFee: number; weightKg?: number }[];
+  }>;
+}) {
+  return invokeDeliveryOp({ action: "quote_checkout_delivery", ...params });
+}
+
+export async function fetchDeliveryAddresses(): Promise<DeliveryAddress[]> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return [];
+  const { data } = await db
+    .from("delivery_addresses")
+    .select("*")
+    .eq("user_id", user.id)
+    .order("is_default", { ascending: false })
+    .order("created_at", { ascending: false });
+  return (data || []) as DeliveryAddress[];
+}
+
+export async function saveDeliveryAddress(addr: Omit<DeliveryAddress, "id" | "user_id"> & { id?: string }) {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) throw new Error("Not authenticated");
+  if (addr.is_default) {
+    await db.from("delivery_addresses").update({ is_default: false }).eq("user_id", user.id);
+  }
+  const payload = {
+    user_id: user.id,
+    label: addr.label || "Home",
+    recipient_name: addr.recipient_name,
+    phone: addr.phone,
+    state: addr.state,
+    lga: addr.lga || null,
+    city: addr.city,
+    street_address: addr.street_address,
+    estate: addr.estate || null,
+    landmark: addr.landmark || null,
+    instructions: addr.instructions || null,
+    is_default: Boolean(addr.is_default),
+    updated_at: new Date().toISOString(),
+  };
+  if (addr.id) {
+    const { data, error } = await db.from("delivery_addresses").update(payload).eq("id", addr.id).eq("user_id", user.id).select("*").single();
+    if (error) throw error;
+    return data as DeliveryAddress;
+  }
+  const { data, error } = await db.from("delivery_addresses").insert(payload).select("*").single();
+  if (error) throw error;
+  return data as DeliveryAddress;
+}
+
+export async function deleteDeliveryAddress(addressId: string) {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return;
+  await db.from("delivery_addresses").delete().eq("id", addressId).eq("user_id", user.id);
+}
+
+export async function fetchSellerDeliveryConfig(userId: string) {
+  const [{ data: settings }, { data: zones }] = await Promise.all([
+    db.from("seller_delivery_settings").select("*").eq("user_id", userId).maybeSingle(),
+    db.from("delivery_zones").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
+  ]);
+  return {
+    settings: settings as SellerDeliverySettings | null,
+    zones: (zones || []) as DeliveryZone[],
+  };
+}
+
+export async function saveSellerDeliveryConfig(sellerId: string, userId: string, settings: SellerDeliverySettings) {
+  const payload = { ...settings, seller_id: sellerId, user_id: userId, updated_at: new Date().toISOString() };
+  delete (payload as any).id;
+  const { data, error } = await db
+    .from("seller_delivery_settings")
+    .upsert(payload, { onConflict: "user_id" })
+    .select("*")
+    .single();
+  if (error) throw error;
+  return data as SellerDeliverySettings;
+}
+
+export async function issueDeliveryCode(orderItemId: string): Promise<{ code: string; tokenType: string; expiresAt: string }> {
+  return invokeDeliveryOp({ action: "issue_delivery_code", orderItemId });
+}
+
+export async function verifyDeliveryCode(orderItemId: string, code: string, proofUrl?: string) {
+  return invokeDeliveryOp({ action: "verify_delivery_code", orderItemId, code, proofUrl });
+}
+
+export async function updateDeliveryFulfilmentStage(params: {
+  orderItemId: string;
+  fulfilmentStatus: string;
+  notes?: string;
+  trackingNumber?: string;
+  trackingCarrier?: string;
+  trackingUrl?: string;
+  riderName?: string;
+  riderPhone?: string;
+  dispatchEvidenceUrl?: string;
+  failureReason?: string;
+  location?: string;
+  rejectionReason?: string;
+}) {
+  return invokeDeliveryOp({ action: "update_fulfilment_stage", ...params });
+}
+
+export async function submitReturnRequest(params: {
+  orderItemId: string;
+  reason: string;
+  description: string;
+  requestedResolution: "refund" | "replacement" | "redelivery";
+  evidenceUrls?: string[];
+}) {
+  return invokeDeliveryOp({ action: "submit_return_request", ...params });
+}
