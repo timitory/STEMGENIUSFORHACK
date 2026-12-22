@@ -773,7 +773,7 @@ const STEMReels = () => {
             </span>
             <span className="text-sm sm:text-base font-bold tracking-tight truncate">STEM Reels</span>
             <span className="hidden sm:inline text-white/40 text-xs font-mono">
-              {currentIndex + 1}/{reels.length}
+              {/* {currentIndex + 1}/{reels.length} */}
             </span>
           </div>
         </div>
@@ -927,7 +927,7 @@ const STEMReels = () => {
             <ChevronUp className="w-5 h-5" />
           </Button>
           <span className="text-[11px] font-mono text-white/50">
-            {currentIndex + 1}/{reels.length}
+            {/* {currentIndex + 1}/{reels.length} */}
           </span>
           <Button
             variant="outline"
