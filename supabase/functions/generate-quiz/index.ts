@@ -62,7 +62,7 @@ Each question should:
 - Be clear and educational
 - Have exactly 4 options (A, B, C, D)
 - Have only one correct answer
-- Include a brief explanation citing the relevant part of the PDF
+- MUST include a clear 1-2 sentence "explanation" explaining WHY the correct answer is right (citing the relevant part of the PDF)
 
 Return ONLY valid JSON in this exact format:
 {
@@ -71,7 +71,7 @@ Return ONLY valid JSON in this exact format:
       "question": "Question text here?",
       "options": ["Option A", "Option B", "Option C", "Option D"],
       "correctAnswer": 0,
-      "explanation": "Brief explanation why this is correct, citing the PDF content",
+      "explanation": "Concise 1-2 sentence explanation of why Option A is correct based on the PDF content",
       "points": ${difficulty === 'easy' ? 10 : difficulty === 'hard' ? 30 : 20}
     }
   ]
@@ -173,7 +173,7 @@ Each question should:
 1. Be clear and educational
 2. Have exactly 4 options
 3. Have only one correct answer
-4. Include a brief explanation for the correct answer
+4. MUST include a concise 1-2 sentence "explanation" explaining WHY the correct answer is right
 5. Be directly based on the content provided
 
 IMPORTANT: Return ONLY valid JSON in this exact format, no additional text:
@@ -183,7 +183,7 @@ IMPORTANT: Return ONLY valid JSON in this exact format, no additional text:
       "question": "Question text here?",
       "options": ["Option A", "Option B", "Option C", "Option D"],
       "correctAnswer": 0,
-      "explanation": "Brief explanation why this is correct",
+      "explanation": "Concise 1-2 sentence explanation of why this option is correct",
       "points": ${difficulty === 'easy' ? 10 : difficulty === 'hard' ? 30 : 20}
     }
   ]
@@ -208,8 +208,8 @@ ${section ? `- Section/Chapter: ${section}` : ''}
 Each question should:
 1. Be clear and educational
 2. Have exactly 4 options
-3. Have only one correct answer
-4. Include a brief explanation for the correct answer
+3. Have only one correct answer (integer 0-3 index)
+4. MUST include a concise 1-2 sentence "explanation" clearly explaining WHY the correct answer is right and why the concept applies
 
 IMPORTANT: Return ONLY valid JSON in this exact format, no additional text:
 {
@@ -218,7 +218,7 @@ IMPORTANT: Return ONLY valid JSON in this exact format, no additional text:
       "question": "Question text here?",
       "options": ["Option A", "Option B", "Option C", "Option D"],
       "correctAnswer": 0,
-      "explanation": "Brief explanation why this is correct",
+      "explanation": "Concise 1-2 sentence explanation of why this answer is correct",
       "points": ${difficulty === 'easy' ? 10 : difficulty === 'hard' ? 30 : 20}
     }
   ]
@@ -294,15 +294,13 @@ For difficulty:
       throw new Error('No content in AI response');
     }
 
-    // Parse the JSON response
-    let questions;
+    // Parse & normalize the JSON response so correctAnswer is always a numeric index and explanation is always present
+    let parsed: any;
     try {
-      // Strip markdown code fences if present
-      let cleaned = content.replace(/```json\s*/gi, '').replace(/```\s*/g, '');
-      // Extract the outermost JSON object
+      const cleaned = content.replace(/```json\s*/gi, '').replace(/```\s*/g, '');
       const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
-        questions = JSON.parse(jsonMatch[0]);
+        parsed = JSON.parse(jsonMatch[0]);
       } else {
         throw new Error('No JSON found in response');
       }
@@ -311,7 +309,44 @@ For difficulty:
       throw new Error('Failed to parse AI response. Please try again.');
     }
 
-    return new Response(JSON.stringify(questions), {
+    const rawQuestions = Array.isArray(parsed?.questions) ? parsed.questions : [];
+    const defaultPts = difficulty === 'easy' ? 10 : difficulty === 'hard' ? 30 : 20;
+    const normalizedQuestions = rawQuestions.map((q: any) => {
+      const options: string[] = Array.isArray(q?.options) ? q.options.map((o: any) => String(o ?? "")) : [];
+      let rawAns = q?.correctAnswer ?? q?.correct_answer ?? 0;
+      let correctIdx = 0;
+
+      if (typeof rawAns === 'number' && Number.isFinite(rawAns)) {
+        correctIdx = Math.max(0, Math.min(Math.max(0, options.length - 1), Math.floor(rawAns)));
+      } else if (typeof rawAns === 'string') {
+        const trimmed = rawAns.trim();
+        if (/^[0-9]+$/.test(trimmed)) {
+          correctIdx = Math.max(0, Math.min(Math.max(0, options.length - 1), parseInt(trimmed, 10)));
+        } else {
+          const letterMatch = trimmed.match(/^(?:option\s*)?([A-Da-d])(?:[.)\s]|$)/i);
+          if (letterMatch) {
+            correctIdx = Math.max(0, Math.min(Math.max(0, options.length - 1), letterMatch[1].toUpperCase().charCodeAt(0) - 65));
+          } else {
+            const matchedOptIdx = options.findIndex((o) => o.trim().toLowerCase() === trimmed.toLowerCase());
+            if (matchedOptIdx >= 0) correctIdx = matchedOptIdx;
+          }
+        }
+      }
+
+      const correctText = options[correctIdx] || "the selected option";
+      const rawExplanation = typeof q?.explanation === 'string' ? q.explanation.trim() : "";
+      const explanation = rawExplanation || `The correct answer is "${correctText}", which accurately satisfies the question requirement.`;
+
+      return {
+        question: String(q?.question || ""),
+        options,
+        correctAnswer: correctIdx,
+        explanation,
+        points: Number(q?.points) || defaultPts,
+      };
+    });
+
+    return new Response(JSON.stringify({ questions: normalizedQuestions }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   } catch (error: unknown) {

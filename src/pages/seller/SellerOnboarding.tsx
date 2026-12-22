@@ -17,15 +17,18 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { toast } from "sonner";
 import {
+  DEFAULT_SELLER_ONBOARDING_REQUIREMENTS,
   NIGERIAN_BANKS,
   NIGERIAN_STATES,
   ProductCategory,
   SELLER_TYPES,
   SellerDocument,
   SellerKycRecord,
+  SellerOnboardingRequirements,
   SellerType,
   fetchMarketplaceCategories,
   fetchMySellerWorkspace,
+  fetchSellerOnboardingRequirements,
   invokeKycVerify,
   sendMarketplaceNotification,
   slugifyStoreName,
@@ -136,6 +139,17 @@ export default function SellerOnboarding() {
   // Stage 7: Agreements
   const [acceptedPolicies, setAcceptedPolicies] = useState<Record<string, boolean>>({});
   const [applicationStatus, setApplicationStatus] = useState("draft");
+  const [reqConfig, setReqConfig] = useState<SellerOnboardingRequirements>(DEFAULT_SELLER_ONBOARDING_REQUIREMENTS);
+
+  const isStageEnabled = (stageId: number, cfg = reqConfig) => {
+    if (stageId === 2 && !cfg.collect_personal_info) return false;
+    if (stageId === 3 && !cfg.collect_kyc_nin) return false;
+    if (stageId === 4 && !cfg.collect_business_info) return false;
+    if (stageId === 5 && !cfg.collect_storefront_info) return false;
+    if (stageId === 6 && !cfg.collect_banking_payout) return false;
+    if (stageId === 7 && !cfg.require_agreements) return false;
+    return true;
+  };
 
   useEffect(() => {
     const init = async () => {
@@ -149,13 +163,15 @@ export default function SellerOnboarding() {
         setEmail(session.user.email || "");
         setEmailVerified(Boolean(session.user.email_confirmed_at));
 
-        const [catData, ws, prov] = await Promise.all([
+        const [catData, ws, prov, loadedReqConfig] = await Promise.all([
           fetchMarketplaceCategories().catch(() => ({ categories: [], subcategories: [] })),
           fetchMySellerWorkspace().catch(() => null),
           invokeKycVerify({ action: "provider_status" }).catch(() => null),
+          fetchSellerOnboardingRequirements().catch(() => DEFAULT_SELLER_ONBOARDING_REQUIREMENTS),
         ]);
         setCategories(catData.categories);
         if (prov) setProviderStatus(prov);
+        setReqConfig(loadedReqConfig);
 
         // Pre-populate from auth profile if no seller profile yet
         const { data: userProfile } = await supabase
@@ -269,10 +285,11 @@ export default function SellerOnboarding() {
     ndpa_consent_accepted: ndpaConsent,
     ndpa_consent_at: ndpaConsent ? new Date().toISOString() : null,
     accepted_policies: acceptedPolicies,
-    agreements_accepted: AGREEMENTS_LIST.every((a) => Boolean(acceptedPolicies[a.key])),
-    agreements_accepted_at: AGREEMENTS_LIST.every((a) => Boolean(acceptedPolicies[a.key]))
-      ? new Date().toISOString()
-      : null,
+    agreements_accepted: !reqConfig.require_agreements || AGREEMENTS_LIST.every((a) => Boolean(acceptedPolicies[a.key])),
+    agreements_accepted_at:
+      !reqConfig.require_agreements || AGREEMENTS_LIST.every((a) => Boolean(acceptedPolicies[a.key]))
+        ? new Date().toISOString()
+        : null,
   });
 
   const saveDraftAndEnsureSeller = async (nextStep = step): Promise<string> => {
@@ -307,29 +324,66 @@ export default function SellerOnboarding() {
       toast.error("First name, surname, email and phone are required.");
       return;
     }
-    if (step === 2 && (!dateOfBirth || !residentialAddress.trim() || !stateName || !city.trim())) {
-      toast.error("Please complete date of birth, residential address, state and city.");
-      return;
+    if (step === 2 && reqConfig.collect_personal_info) {
+      if (reqConfig.require_date_of_birth && !dateOfBirth) {
+        toast.error("Please enter your date of birth.");
+        return;
+      }
+      if (reqConfig.require_gender && !gender) {
+        toast.error("Please select your gender.");
+        return;
+      }
+      if (reqConfig.require_residential_address && (!residentialAddress.trim() || !stateName || !city.trim())) {
+        toast.error("Please complete residential address, state and city.");
+        return;
+      }
     }
-    if (step === 3 && !kycRecord) {
-      toast.error("Please submit your KYC identity details before continuing.");
-      return;
+    if (step === 3 && reqConfig.collect_kyc_nin) {
+      if (reqConfig.require_nin && !kycRecord) {
+        toast.error("Please submit your KYC identity details before continuing.");
+        return;
+      }
+      if (reqConfig.require_id_card_doc && !documents.some((d) => d.document_type === "id_card")) {
+        toast.error("Please upload your Government ID card or slip before continuing.");
+        return;
+      }
+      if (reqConfig.require_address_proof_doc && !documents.some((d) => d.document_type === "proof_of_address")) {
+        toast.error("Please upload proof of address before continuing.");
+        return;
+      }
     }
-    if (step === 5 && (!storeName.trim() || !storeSlug.trim())) {
+    if (step === 4 && reqConfig.collect_business_info) {
+      const cacReq = sellerType === "individual" ? reqConfig.require_cac_for_individual : reqConfig.require_cac_for_business;
+      if (cacReq && !cacNumber.trim()) {
+        toast.error("Please enter your CAC registration number.");
+        return;
+      }
+      if (reqConfig.require_cac_doc_for_business && sellerType !== "individual" && !documents.some((d) => d.document_type === "cac_certificate")) {
+        toast.error("Please upload your CAC certificate or business permit.");
+        return;
+      }
+    }
+    if (step === 5 && reqConfig.collect_storefront_info && (!storeName.trim() || !storeSlug.trim())) {
       toast.error("Store name and unique store username/slug are required.");
       return;
     }
-    if (step === 6 && (!bankName || !/^\d{10}$/.test(accountNumber.trim()) || !accountHolderName.trim())) {
+    if (
+      step === 6 &&
+      reqConfig.collect_banking_payout &&
+      reqConfig.require_banking_details &&
+      (!bankName || !/^\d{10}$/.test(accountNumber.trim()) || !accountHolderName.trim())
+    ) {
       toast.error("Please select your bank and enter a valid 10-digit account number and holder name.");
       return;
     }
-    if (step === 7 && !AGREEMENTS_LIST.every((a) => Boolean(acceptedPolicies[a.key]))) {
+    if (step === 7 && reqConfig.require_agreements && !AGREEMENTS_LIST.every((a) => Boolean(acceptedPolicies[a.key]))) {
       toast.error("Please accept all seller agreements and marketplace policies.");
       return;
     }
 
     try {
-      const next = Math.min(8, step + 1);
+      const enabledIds = STAGES.filter((s) => isStageEnabled(s.id)).map((s) => s.id);
+      const next = enabledIds.find((id) => id > step) ?? 8;
       await saveDraftAndEnsureSeller(next);
       setStep(next);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -434,20 +488,29 @@ export default function SellerOnboarding() {
   };
 
   const handleSubmitApplication = async () => {
-    if (!AGREEMENTS_LIST.every((a) => Boolean(acceptedPolicies[a.key]))) {
+    if (reqConfig.require_agreements && !AGREEMENTS_LIST.every((a) => Boolean(acceptedPolicies[a.key]))) {
       toast.error("Please accept all agreements in Stage 7 before submitting.");
       setStep(7);
       return;
     }
-    if (!kycRecord) {
+    if (reqConfig.collect_kyc_nin && reqConfig.require_nin && !kycRecord) {
       toast.error("Please complete Stage 3 KYC identity submission first.");
+      setStep(3);
+      return;
+    }
+    if (reqConfig.collect_kyc_nin && reqConfig.require_id_card_doc && !documents.some((d) => d.document_type === "id_card")) {
+      toast.error("Please upload your Govt ID card document in Stage 3 before submitting.");
       setStep(3);
       return;
     }
     setSaving(true);
     try {
       const nextStatus =
-        kycRecord.verification_status === "verified" ? "under_review" : "identity_verification_pending";
+        kycRecord?.verification_status === "verified"
+          ? "under_review"
+          : reqConfig.collect_kyc_nin && reqConfig.require_nin
+            ? "identity_verification_pending"
+            : "submitted";
       const saved = await upsertSellerProfileDraft({
         ...buildProfilePayload(8),
         application_status: nextStatus,
@@ -518,7 +581,7 @@ export default function SellerOnboarding() {
           </div>
           <Progress value={(step / 8) * 100} className="h-2 mb-4" />
           <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
-            {STAGES.map((s) => {
+            {STAGES.filter((s) => isStageEnabled(s.id)).map((s) => {
               const active = step === s.id;
               const done = step > s.id;
               return (
@@ -608,11 +671,11 @@ export default function SellerOnboarding() {
               </div>
               <div className="grid sm:grid-cols-3 gap-4">
                 <div>
-                  <Label>Date of Birth *</Label>
+                  <Label>Date of Birth {reqConfig.require_date_of_birth ? "*" : "(Optional)"}</Label>
                   <Input type="date" className="mt-1.5" value={dateOfBirth} onChange={(e) => setDateOfBirth(e.target.value)} />
                 </div>
                 <div>
-                  <Label>Gender (Optional — KYC Match)</Label>
+                  <Label>Gender {reqConfig.require_gender ? "*" : "(Optional)"}</Label>
                   <Select value={gender} onValueChange={setGender}>
                     <SelectTrigger className="mt-1.5"><SelectValue placeholder="Select gender" /></SelectTrigger>
                     <SelectContent>
@@ -628,7 +691,7 @@ export default function SellerOnboarding() {
                 </div>
               </div>
               <div>
-                <Label>Residential Address *</Label>
+                <Label>Residential Address {reqConfig.require_residential_address ? "*" : "(Optional)"}</Label>
                 <Input className="mt-1.5" placeholder="Street & house number" value={residentialAddress} onChange={(e) => setResidentialAddress(e.target.value)} />
               </div>
               <div className="grid sm:grid-cols-4 gap-4">
@@ -753,12 +816,12 @@ export default function SellerOnboarding() {
                 <div className="flex flex-wrap gap-2">
                   <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-dashed border-border hover:border-primary cursor-pointer text-xs font-medium">
                     <Upload className="w-4 h-4 text-primary" />
-                    {uploadingDoc ? "Uploading..." : "Upload Govt ID Card / Slip"}
+                    {uploadingDoc ? "Uploading..." : `Upload Govt ID Card / Slip ${reqConfig.require_id_card_doc ? "(Required)" : "(Optional)"}`}
                     <input type="file" accept="image/*,.pdf" className="hidden" onChange={(e) => handleDocUpload("id_card", e.target.files?.[0])} />
                   </label>
                   <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-dashed border-border hover:border-primary cursor-pointer text-xs font-medium">
                     <Upload className="w-4 h-4 text-primary" />
-                    Upload Utility Bill / Proof of Address
+                    {`Upload Proof of Address ${reqConfig.require_address_proof_doc ? "(Required)" : "(Optional)"}`}
                     <input type="file" accept="image/*,.pdf" className="hidden" onChange={(e) => handleDocUpload("proof_of_address", e.target.files?.[0])} />
                   </label>
                 </div>
@@ -1052,7 +1115,16 @@ export default function SellerOnboarding() {
 
           {/* Footer Navigation */}
           <div className="flex items-center justify-between pt-6 mt-6 border-t border-border">
-            <Button type="button" variant="outline" disabled={step <= 1} onClick={() => setStep((s) => Math.max(1, s - 1))}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={step <= 1}
+              onClick={() => {
+                const enabledIds = STAGES.filter((s) => isStageEnabled(s.id)).map((s) => s.id);
+                const prev = [...enabledIds].reverse().find((id) => id < step) ?? 1;
+                setStep(prev);
+              }}
+            >
               <ArrowLeft className="w-4 h-4 mr-1.5" /> Previous
             </Button>
 

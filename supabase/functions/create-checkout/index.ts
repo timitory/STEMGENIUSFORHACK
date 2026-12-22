@@ -392,7 +392,7 @@ serve(async (req) => {
 
     const exchangeRate = 1420;
     const totalAmountUSD = Math.max(totalAmountNGN / exchangeRate, 0.5);
-    const origin = req.headers.get("origin") || "https://stemgenius.netlify.app";
+    const origin = (req.headers.get("origin") || Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.tech").replace(/\/+$/, "");
 
     const isSingleDirect = !Array.isArray(cartItems) && Boolean(bookId);
     const successUrl = isSingleDirect

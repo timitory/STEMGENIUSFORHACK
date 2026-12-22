@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import {
   ArrowLeft, Search, Store, ShoppingCart, ShieldCheck, Package,
   Star, AlertCircle, Sparkles, Loader2, Tag, MapPin, SlidersHorizontal,
-  ChevronDown, ChevronRight, Lock, X, PanelLeftClose, PanelLeftOpen
+  ChevronDown, ChevronRight, Lock, X, PanelLeftClose, PanelLeftOpen, Share2
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -178,7 +178,20 @@ export default function STEMMarketplace() {
     if (user) {
       supabase.rpc("increment_book_views", { book_id: productId }).then(() => {}, () => {});
     }
-    navigate(`/marketplace/book/${productId}`);
+    navigate(`/marketplace/product/${productId}`);
+  };
+
+  const handleShareProduct = async (e: React.MouseEvent, product: MarketplaceProduct) => {
+    e.stopPropagation();
+    const url = `${window.location.origin}/marketplace/product/${product.id}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: product.title, url });
+        return;
+      }
+    } catch {}
+    await navigator.clipboard.writeText(url);
+    toast.success(`Link copied for "${product.title}"`);
   };
 
   const SidebarFilterBody = () => (
@@ -629,29 +642,40 @@ export default function STEMMarketplace() {
                               </span>
                             )}
                           </div>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={outOfStock}
-                            className="h-8 text-xs shrink-0"
-                            onClick={() => {
-                              addToCart({
-                                bookId: p.id,
-                                title: p.title,
-                                price: p.is_free ? 0 : Number(p.price),
-                                quantity: 1,
-                                coverImage: p.cover_image_url,
-                                productType: p.product_type,
-                                requiresDelivery: Boolean(p.requires_delivery),
-                                deliveryFee: Number(p.delivery_fee || 0),
-                                sellerUserId: p.author_id,
-                                storeName: st?.store_name || null,
-                              });
-                              toast.success(`Added "${p.title}" to cart`);
-                            }}
-                          >
-                            <ShoppingCart className="w-3.5 h-3.5 mr-1" /> Add
-                          </Button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-8 w-8"
+                              title="Share product link"
+                              onClick={(e) => handleShareProduct(e, p)}
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={outOfStock}
+                              className="h-8 text-xs shrink-0"
+                              onClick={() => {
+                                addToCart({
+                                  bookId: p.id,
+                                  title: p.title,
+                                  price: p.is_free ? 0 : Number(p.price),
+                                  quantity: 1,
+                                  coverImage: p.cover_image_url,
+                                  productType: p.product_type,
+                                  requiresDelivery: Boolean(p.requires_delivery),
+                                  deliveryFee: Number(p.delivery_fee || 0),
+                                  sellerUserId: p.author_id,
+                                  storeName: st?.store_name || null,
+                                });
+                                toast.success(`Added "${p.title}" to cart`);
+                              }}
+                            >
+                              <ShoppingCart className="w-3.5 h-3.5 mr-1" /> Add
+                            </Button>
+                          </div>
                         </div>
                       </div>
                     </Card>

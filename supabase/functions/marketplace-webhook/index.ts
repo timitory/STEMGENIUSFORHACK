@@ -10,7 +10,7 @@ async function sendWebhookEmail(serviceClient: any, userId: string, subject: str
   const smtpPass = Deno.env.get("SMTP_PASS") || "";
   const smtpPort = Number(Deno.env.get("SMTP_PORT") || 465);
   const fromAddress = Deno.env.get("MARKETPLACE_FROM_EMAIL") || "STEM Genius <noreply@stemgenius.tech>";
-  const appOrigin = Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.netlify.app";
+  const appOrigin = (Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.tech").replace(/\/+$/, "");
   if (!resendKey && !(smtpHost && smtpUser && smtpPass)) return;
 
   const { data: sellerProf } = await serviceClient.from("seller_profiles").select("email").eq("user_id", userId).maybeSingle();
@@ -21,7 +21,8 @@ async function sendWebhookEmail(serviceClient: any, userId: string, subject: str
   }
   if (!email) return;
 
-  const html = `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:24px;"><h2>${subject}</h2><p>${message}</p><a href="${appOrigin}${actionUrl}">View Details</a></div>`;
+  const normalizedAction = actionUrl.startsWith("http") ? actionUrl : `${appOrigin}${actionUrl.startsWith("/") ? actionUrl : `/${actionUrl}`}`;
+  const html = `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:24px;"><h2>${subject}</h2><p>${message}</p><a href="${normalizedAction}">View Details</a></div>`;
   if (resendKey) {
     await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -32,6 +33,113 @@ async function sendWebhookEmail(serviceClient: any, userId: string, subject: str
     const transporter = nodemailer.createTransport({ host: smtpHost, port: smtpPort, secure: smtpPort === 465, auth: { user: smtpUser, pass: smtpPass } });
     await transporter.sendMail({ from: fromAddress || smtpUser, to: email, subject, html }).catch(() => {});
   }
+}
+
+function normalizeWhatsAppPhone(rawPhone: string | null | undefined): string | null {
+  if (!rawPhone) return null;
+  const digits = rawPhone.replace(/[^\d]/g, "");
+  if (!digits || digits.length < 10) return null;
+  if (digits.startsWith("00")) return digits.slice(2);
+  if (digits.startsWith("0") && digits.length === 11) return `234${digits.slice(1)}`;
+  if (digits.length === 10 && /^[789]/.test(digits)) return `234${digits}`;
+  return digits;
+}
+
+async function sendSellerWhatsAppAlert(serviceClient: any, sellerUserId: string, order: any, sellerItems: any[], appOrigin: string) {
+  const { data: settingRow } = await serviceClient
+    .from("marketplace_settings")
+    .select("value")
+    .eq("key", "seller_onboarding_requirements")
+    .maybeSingle();
+  if (settingRow?.value?.send_whatsapp_order_alerts === false) return;
+
+  const metaToken = Deno.env.get("WHATSAPP_ACCESS_TOKEN") || "";
+  const metaPhoneId = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || "";
+  const twilioSid = Deno.env.get("TWILIO_ACCOUNT_SID") || "";
+  const twilioToken = Deno.env.get("TWILIO_AUTH_TOKEN") || "";
+  const twilioFrom = Deno.env.get("TWILIO_WHATSAPP_FROM") || "";
+  if (!(metaToken && metaPhoneId) && !(twilioSid && twilioToken && twilioFrom)) return;
+
+  const { data: sellerProf } = await serviceClient.from("seller_profiles").select("phone, business_name, first_name").eq("user_id", sellerUserId).maybeSingle();
+  const { data: store } = await serviceClient.from("seller_stores").select("support_phone, store_name").eq("user_id", sellerUserId).maybeSingle();
+  const recipientDigits = normalizeWhatsAppPhone(store?.support_phone || sellerProf?.phone);
+  if (!recipientDigits) return;
+
+  const storeLabel = store?.store_name || sellerProf?.business_name || sellerProf?.first_name || "Seller";
+  const grossSum = sellerItems.reduce((acc, it) => acc + Number(it.line_total || 0), 0);
+  const netSum = sellerItems.reduce((acc, it) => acc + Number(it.seller_net_amount || 0), 0);
+  const deliveryFeeSum = sellerItems.reduce((acc, it) => acc + Number(it.delivery_fee || 0), 0);
+  const itemsText = sellerItems
+    .map((it) => `• ${it.quantity}× ${it.title_snapshot}${it.variant_name ? ` (${it.variant_name})` : ""} — ₦${Number(it.line_total || 0).toLocaleString()}`)
+    .join("\n");
+  const destLabel = [order.delivery_city, order.delivery_state].filter(Boolean).join(", ");
+  const hasEscrow = sellerItems.some((it) => it.fulfilment_type !== "digital");
+
+  const bodyText =
+    `STEM Genius Order Alert (${order.order_number})\n` +
+    `Hello ${storeLabel},\n` +
+    `A buyer's payment has been confirmed!\n\n` +
+    `Items Ordered:\n${itemsText}\n` +
+    (deliveryFeeSum > 0 ? `Delivery Fee: ₦${deliveryFeeSum.toLocaleString()}\n` : "") +
+    (destLabel ? `Destination: ${destLabel}\n` : "") +
+    `Order Total: ₦${grossSum.toLocaleString()}\n` +
+    `Your Net Earnings: ₦${netSum.toLocaleString()} (${hasEscrow ? "Escrow Protected" : "Instant Digital"})\n\n` +
+    `Manage & fulfil order: ${appOrigin}/seller/dashboard?tab=orders`;
+
+  if (metaToken && metaPhoneId) {
+    const apiVer = Deno.env.get("WHATSAPP_API_VERSION") || "v20.0";
+    const templateName = Deno.env.get("WHATSAPP_TEMPLATE_NAME") || "";
+    const templateLang = Deno.env.get("WHATSAPP_TEMPLATE_LANG") || "en_US";
+
+    const payload = templateName
+      ? {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: recipientDigits,
+          type: "template",
+          template: {
+            name: templateName,
+            language: { code: templateLang },
+            components: [
+              {
+                type: "body",
+                parameters: [
+                  { type: "text", text: storeLabel },
+                  { type: "text", text: String(order.order_number || "") },
+                  { type: "text", text: itemsText.replace(/\n/g, " | ").slice(0, 900) },
+                  { type: "text", text: `₦${grossSum.toLocaleString()}` },
+                ],
+              },
+            ],
+          },
+        }
+      : {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: recipientDigits,
+          type: "text",
+          text: { preview_url: false, body: bodyText },
+        };
+
+    const r = await fetch(`https://graph.facebook.com/${apiVer}/${metaPhoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${metaToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => null);
+    if (r && !r.ok) {
+      const errBody = await r.text().catch(() => "");
+      console.error("Meta WhatsApp webhook alert error:", r.status, errBody);
+    }
+    return;
+  }
+
+  const normalizedFrom = twilioFrom.startsWith("whatsapp:") ? twilioFrom : `whatsapp:${twilioFrom}`;
+  const form = new URLSearchParams({ From: normalizedFrom, To: `whatsapp:+${recipientDigits}`, Body: bodyText });
+  await fetch(`https://api.twilio.com/2010-04-01/Accounts/${twilioSid}/Messages.json`, {
+    method: "POST",
+    headers: { Authorization: "Basic " + btoa(`${twilioSid}:${twilioToken}`), "Content-Type": "application/x-www-form-urlencoded" },
+    body: form.toString(),
+  }).catch(() => {});
 }
 
 serve(async (req) => {
@@ -124,6 +232,18 @@ serve(async (req) => {
             `You received an order for ${item.quantity}× ${item.title_snapshot}. Fulfil your order from your Seller Centre.`,
             "/seller/dashboard?tab=orders"
           );
+        }
+
+        const appOrigin = (Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.tech").replace(/\/+$/, "");
+        const itemsBySeller = new Map<string, any[]>();
+        for (const it of items || []) {
+          if (!it.seller_user_id) continue;
+          const list = itemsBySeller.get(it.seller_user_id) || [];
+          list.push(it);
+          itemsBySeller.set(it.seller_user_id, list);
+        }
+        for (const [sellerUid, sellerItems] of itemsBySeller.entries()) {
+          await sendSellerWhatsAppAlert(serviceClient, sellerUid, order, sellerItems, appOrigin).catch(() => {});
         }
 
         await sendWebhookEmail(

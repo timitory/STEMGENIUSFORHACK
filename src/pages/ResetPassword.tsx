@@ -27,17 +27,32 @@ export default function ResetPassword() {
   });
 
   useEffect(() => {
-    // Check if we have the access_token and type=recovery in URL
-    const accessToken = searchParams.get('access_token');
-    const type = searchParams.get('type');
+    const initRecovery = async () => {
+      const code = searchParams.get("code");
+      if (code) {
+        await supabase.auth.exchangeCodeForSession(code);
+      }
 
-    if (type === 'recovery' && accessToken) {
-      // Set the session with the recovery token
-      supabase.auth.setSession({
-        access_token: accessToken,
-        refresh_token: searchParams.get('refresh_token') || '',
-      });
-    }
+      const tokenHash = searchParams.get("token_hash");
+      const otpType = searchParams.get("type");
+      if (tokenHash && otpType === "recovery") {
+        await supabase.auth.verifyOtp({ token_hash: tokenHash, type: "recovery" });
+      }
+
+      const accessToken = searchParams.get("access_token");
+      const type = searchParams.get("type");
+      if (type === "recovery" && accessToken) {
+        await supabase.auth.setSession({
+          access_token: accessToken,
+          refresh_token: searchParams.get("refresh_token") || "",
+        });
+      }
+
+      // Trigger getSession so Supabase processes any #access_token=... recovery fragment
+      await supabase.auth.getSession();
+    };
+
+    initRecovery();
   }, [searchParams]);
 
   const handleResetPassword = async (e: React.FormEvent) => {

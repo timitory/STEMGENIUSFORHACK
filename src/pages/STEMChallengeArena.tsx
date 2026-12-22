@@ -603,6 +603,41 @@ export default function STEMChallengeArena() {
     toast.success(`Quiz saved & ready to share! Code: ${quizCodeGenerated}`);
   };
 
+  const normalizeAIQuestions = (rawList: any[]): Question[] =>
+    (rawList || []).map((q: any) => {
+      const options: string[] = Array.isArray(q?.options) ? q.options.map((o: any) => String(o ?? "")) : [];
+      const rawAns = q?.correctAnswer ?? q?.correct_answer ?? 0;
+      let correctIdx = 0;
+
+      if (typeof rawAns === "number" && Number.isFinite(rawAns)) {
+        correctIdx = Math.max(0, Math.min(Math.max(0, options.length - 1), Math.floor(rawAns)));
+      } else if (typeof rawAns === "string") {
+        const trimmed = rawAns.trim();
+        if (/^[0-9]+$/.test(trimmed)) {
+          correctIdx = Math.max(0, Math.min(Math.max(0, options.length - 1), parseInt(trimmed, 10)));
+        } else {
+          const letterMatch = trimmed.match(/^(?:option\s*)?([A-Da-d])(?:[.)\s]|$)/i);
+          if (letterMatch) {
+            correctIdx = Math.max(0, Math.min(Math.max(0, options.length - 1), letterMatch[1].toUpperCase().charCodeAt(0) - 65));
+          } else {
+            const matchedOptIdx = options.findIndex((o) => o.trim().toLowerCase() === trimmed.toLowerCase());
+            if (matchedOptIdx >= 0) correctIdx = matchedOptIdx;
+          }
+        }
+      }
+
+      const correctText = options[correctIdx] || "the highlighted option";
+      const rawExp = typeof q?.explanation === "string" ? q.explanation.trim() : "";
+      return {
+        id: q?.id,
+        question: String(q?.question || ""),
+        options,
+        correctAnswer: correctIdx,
+        explanation: rawExp || `The correct answer is "${correctText}".`,
+        points: Number(q?.points) || 10,
+      };
+    });
+
   const generateQuestions = async (saveAndShareOnly = false) => {
     const subjectError = validateInput(selectedSubject, "Subject");
     if (subjectError) {
@@ -624,9 +659,10 @@ export default function STEMChallengeArena() {
       if (error) throw error;
 
       if (data.questions && Array.isArray(data.questions)) {
-        setQuestions(data.questions);
+        const normalizedQs = normalizeAIQuestions(data.questions);
+        setQuestions(normalizedQs);
         if (saveAndShareOnly) {
-          await persistGeneratedQuizAsShareable(data.questions, {
+          await persistGeneratedQuizAsShareable(normalizedQs, {
             title: `${selectedSubject}${selectedTopic ? ` — ${selectedTopic}` : ""} (${selectedDifficulty})`,
             description: `STEMGEN AI-generated ${selectedDifficulty} quiz in ${selectedSubject}`,
             subject: selectedSubject,
@@ -635,7 +671,7 @@ export default function STEMChallengeArena() {
           });
         } else {
           setActiveQuizAllowCalculator(aiAllowCalculator);
-          startGame(data.questions);
+          startGame(normalizedQs);
         }
       } else {
         throw new Error("Invalid response format");
@@ -705,7 +741,7 @@ export default function STEMChallengeArena() {
         });
         if (error) throw error;
         if (data.questions && Array.isArray(data.questions)) {
-          allQuestions.push(...data.questions);
+          allQuestions.push(...normalizeAIQuestions(data.questions));
         }
       }
       if (allQuestions.length === 0) {
@@ -801,11 +837,12 @@ export default function STEMChallengeArena() {
               if (error) throw error;
 
               if (data.questions && Array.isArray(data.questions)) {
-                setQuestions(data.questions);
+                const normalizedQs = normalizeAIQuestions(data.questions);
+                setQuestions(normalizedQs);
                 setSelectedSubject("Document-Based Quiz");
                 setSelectedTopic(quizFile.name);
                 if (saveAndShareOnly) {
-                  await persistGeneratedQuizAsShareable(data.questions, {
+                  await persistGeneratedQuizAsShareable(normalizedQs, {
                     title: `${quizFile.name.replace(/\.[^/.]+$/, "")} Quiz`,
                     description: `Generated from document: ${quizFile.name}`,
                     subject: "Document-Based Quiz",
@@ -814,7 +851,7 @@ export default function STEMChallengeArena() {
                   });
                 } else {
                   setActiveQuizAllowCalculator(aiAllowCalculator);
-                  startGame(data.questions);
+                  startGame(normalizedQs);
                 }
               } else {
                 throw new Error("Invalid response format");
@@ -851,11 +888,12 @@ export default function STEMChallengeArena() {
           if (error) throw error;
 
           if (data.questions && Array.isArray(data.questions)) {
-            setQuestions(data.questions);
+            const normalizedQs = normalizeAIQuestions(data.questions);
+            setQuestions(normalizedQs);
             setSelectedSubject("Document-Based Quiz");
             setSelectedTopic(quizFile ? quizFile.name : "Pasted Text");
             if (saveAndShareOnly) {
-              await persistGeneratedQuizAsShareable(data.questions, {
+              await persistGeneratedQuizAsShareable(normalizedQs, {
                 title: quizFile ? `${quizFile.name.replace(/\.[^/.]+$/, "")} Quiz` : "Document Quiz",
                 description: `Generated from uploaded/pasted notes`,
                 subject: "Document-Based Quiz",
@@ -864,7 +902,7 @@ export default function STEMChallengeArena() {
               });
             } else {
               setActiveQuizAllowCalculator(aiAllowCalculator);
-              startGame(data.questions);
+              startGame(normalizedQs);
             }
           } else {
             throw new Error("Invalid response format");
@@ -3628,64 +3666,95 @@ export default function STEMChallengeArena() {
                 {questions.map((q, idx) => {
                   const userAnswer = userSubmittedAnswers[idx];
                   const isAnswered = userAnswer !== null && userAnswer !== undefined;
-                  const isCorrect = userAnswer === q.correctAnswer;
+                  const correctIdx = typeof q.correctAnswer === "number" ? q.correctAnswer : Number(q.correctAnswer ?? 0);
+                  const isCorrect = isAnswered && Number(userAnswer) === correctIdx;
+                  const correctOptionText = q.options[correctIdx] || "the highlighted option";
+                  const explanationText =
+                    q.explanation?.trim() ||
+                    `The correct answer is "${correctOptionText}", which directly satisfies the concept tested in this question.`;
+
                   return (
-                    <Card key={idx} className={`p-3 sm:p-4 border-2 ${
-                      isAnswered 
-                        ? isCorrect 
-                          ? "border-primary/30 bg-primary/5" 
-                          : "border-destructive/30 bg-destructive/5"
-                        : "border-muted/30 bg-muted/5"
-                    }`}>
+                    <Card
+                      key={idx}
+                      className={`p-3.5 sm:p-5 border-2 transition-colors ${
+                        isAnswered
+                          ? isCorrect
+                            ? "border-emerald-500/60 bg-emerald-500/10"
+                            : "border-red-500/60 bg-red-500/10"
+                          : "border-amber-500/40 bg-amber-500/5"
+                      }`}
+                    >
                       <div className="space-y-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="font-medium text-foreground">Q{idx + 1}: {q.question}</p>
+                        <div className="flex items-start justify-between gap-3">
+                          <p className="font-semibold text-foreground leading-snug">Q{idx + 1}: {q.question}</p>
                           {isAnswered ? (
                             isCorrect ? (
-                              <CheckCircle2 className="w-5 h-5 text-primary flex-shrink-0 mt-1" />
+                              <Badge className="bg-emerald-600 text-white border-0 shrink-0 gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5" /> Correct
+                              </Badge>
                             ) : (
-                              <XCircle className="w-5 h-5 text-destructive flex-shrink-0 mt-1" />
+                              <Badge variant="destructive" className="bg-red-600 text-white border-0 shrink-0 gap-1">
+                                <XCircle className="w-3.5 h-3.5" /> Wrong
+                              </Badge>
                             )
                           ) : (
-                            <div className="flex items-center gap-1 text-muted-foreground text-xs flex-shrink-0 mt-1">
-                              <span>Not answered</span>
-                            </div>
+                            <Badge variant="outline" className="border-amber-500/50 text-amber-500 shrink-0">
+                              Unanswered
+                            </Badge>
                           )}
                         </div>
-                        
-                        <div className="space-y-2 ml-4">
+
+                        <div className="space-y-2 sm:ml-2">
                           {q.options.map((option, optIdx) => {
-                            const isUserAnswer = userAnswer === optIdx;
-                            const isCorrectOption = optIdx === q.correctAnswer;
-                            let bgColor = "bg-secondary";
-                            let borderColor = "border-border";
-                            
+                            const isUserAnswer = isAnswered && Number(userAnswer) === optIdx;
+                            const isCorrectOption = optIdx === correctIdx;
+
+                            let optionStyle = "bg-secondary/60 border-border/70 text-foreground";
                             if (isCorrectOption) {
-                              bgColor = "bg-primary/10";
-                              borderColor = "border-primary";
+                              optionStyle = "bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300 font-medium";
                             } else if (isUserAnswer && !isCorrect) {
-                              bgColor = "bg-destructive/10";
-                              borderColor = "border-destructive";
+                              optionStyle = "bg-red-500/15 border-red-500 text-red-700 dark:text-red-300 font-medium";
                             }
-                            
+
                             return (
-                              <div key={optIdx} className={`p-2 rounded border-2 ${bgColor} ${borderColor}`}>
-                                <div className="flex items-center gap-2">
-                                  {isCorrectOption && <CheckCircle2 className="w-4 h-4 text-primary" />}
-                                  {isUserAnswer && !isCorrect && <XCircle className="w-4 h-4 text-destructive" />}
-                                  <span className="text-sm">{option}</span>
+                              <div key={optIdx} className={`p-2.5 rounded-lg border-2 ${optionStyle}`}>
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {isCorrectOption && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />}
+                                    {isUserAnswer && !isCorrect && <XCircle className="w-4 h-4 text-red-500 shrink-0" />}
+                                    <span className="text-sm">{option}</span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {isUserAnswer && (
+                                      <Badge
+                                        variant="outline"
+                                        className={`text-[10px] ${
+                                          isCorrect
+                                            ? "border-emerald-500 text-emerald-600 dark:text-emerald-300"
+                                            : "border-red-500 text-red-600 dark:text-red-300"
+                                        }`}
+                                      >
+                                        {isCorrect ? "Your Choice ✓" : "Your Choice ✗"}
+                                      </Badge>
+                                    )}
+                                    {isCorrectOption && !isUserAnswer && (
+                                      <Badge className="text-[10px] bg-emerald-600 text-white border-0">
+                                        Correct Answer
+                                      </Badge>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                             );
                           })}
                         </div>
 
-                        {q.explanation && (
-                          <div className="mt-3 p-3 bg-accent/10 rounded-lg">
-                            <p className="text-xs font-medium text-accent mb-1">Explanation</p>
-                            <p className="text-sm text-foreground">{q.explanation}</p>
-                          </div>
-                        )}
+                        <div className="mt-3 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/25">
+                          <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 mb-1">
+                            Why this answer is correct
+                          </p>
+                          <p className="text-sm text-foreground leading-relaxed">{explanationText}</p>
+                        </div>
                       </div>
                     </Card>
                   );
@@ -3965,6 +4034,112 @@ export default function STEMChallengeArena() {
                   <Button variant="outline" onClick={() => setGameState("menu")}>Back to Menu</Button>
                 </div>
               </Card>
+
+              {/* Immediate Answer Review & Explanations Breakdown on Results */}
+              {questions.length > 0 && (
+                <Card className="p-5 sm:p-6 border-border/70 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-base sm:text-lg font-bold text-foreground">
+                        Answer Review &amp; Explanations
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        Green indicates the right answer; red highlights incorrect selections.
+                      </p>
+                    </div>
+                    <Badge variant="outline" className="text-xs">
+                      {correctAnswers} / {questions.length} Correct
+                    </Badge>
+                  </div>
+                  <div className="space-y-3">
+                    {questions.map((q, idx) => {
+                      const userAnswer = userSubmittedAnswers[idx];
+                      const isAnswered = userAnswer !== null && userAnswer !== undefined;
+                      const correctIdx = typeof q.correctAnswer === "number" ? q.correctAnswer : Number(q.correctAnswer ?? 0);
+                      const isCorrect = isAnswered && Number(userAnswer) === correctIdx;
+                      const correctOptionText = q.options[correctIdx] || "the highlighted option";
+                      const explanationText =
+                        q.explanation?.trim() ||
+                        `The correct answer is "${correctOptionText}", which directly satisfies the concept tested in this question.`;
+
+                      return (
+                        <Card
+                          key={idx}
+                          className={`p-3.5 sm:p-4 border-2 ${
+                            isAnswered
+                              ? isCorrect
+                                ? "border-emerald-500/60 bg-emerald-500/10"
+                                : "border-red-500/60 bg-red-500/10"
+                              : "border-amber-500/40 bg-amber-500/5"
+                          }`}
+                        >
+                          <div className="space-y-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="font-semibold text-sm sm:text-base text-foreground">Q{idx + 1}: {q.question}</p>
+                              {isAnswered ? (
+                                isCorrect ? (
+                                  <Badge className="bg-emerald-600 text-white border-0 shrink-0 gap-1">
+                                    <CheckCircle2 className="w-3.5 h-3.5" /> Correct
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="destructive" className="bg-red-600 text-white border-0 shrink-0 gap-1">
+                                    <XCircle className="w-3.5 h-3.5" /> Wrong
+                                  </Badge>
+                                )
+                              ) : (
+                                <Badge variant="outline" className="border-amber-500/50 text-amber-500 shrink-0">
+                                  Unanswered
+                                </Badge>
+                              )}
+                            </div>
+
+                            <div className="space-y-1.5">
+                              {q.options.map((option, optIdx) => {
+                                const isUserAnswer = isAnswered && Number(userAnswer) === optIdx;
+                                const isCorrectOption = optIdx === correctIdx;
+                                let optionStyle = "bg-secondary/60 border-border/70 text-foreground";
+                                if (isCorrectOption) {
+                                  optionStyle = "bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300 font-medium";
+                                } else if (isUserAnswer && !isCorrect) {
+                                  optionStyle = "bg-red-500/15 border-red-500 text-red-700 dark:text-red-300 font-medium";
+                                }
+                                return (
+                                  <div key={optIdx} className={`p-2 rounded-lg border-2 ${optionStyle}`}>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        {isCorrectOption && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />}
+                                        {isUserAnswer && !isCorrect && <XCircle className="w-4 h-4 text-red-500 shrink-0" />}
+                                        <span className="text-sm">{option}</span>
+                                      </div>
+                                      {isUserAnswer && (
+                                        <span className={`text-[10px] font-semibold shrink-0 ${isCorrect ? "text-emerald-600 dark:text-emerald-300" : "text-red-600 dark:text-red-300"}`}>
+                                          {isCorrect ? "Your Choice ✓" : "Your Choice ✗"}
+                                        </span>
+                                      )}
+                                      {isCorrectOption && !isUserAnswer && (
+                                        <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-300 shrink-0">
+                                          Correct Answer
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25">
+                              <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mb-0.5">
+                                Why this answer is correct
+                              </p>
+                              <p className="text-xs sm:text-sm text-foreground leading-relaxed">{explanationText}</p>
+                            </div>
+                          </div>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                </Card>
+              )}
 
               {/* Add AI Quiz to Past Question Library */}
               <Card className="p-5 glass-card border-border/60 space-y-4">

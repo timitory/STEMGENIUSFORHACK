@@ -178,7 +178,7 @@ export default function Index() {
     { title: "AI Homework Helper", description: "Snap photos and get step-by-step solutions in any language", icon: <Brain className="w-5 h-5" />, badge: "AI Powered", path: "/ai-homework-helper", color: "from-primary/20 to-primary/5" },
     { title: "Voice STEM Tutor", description: "Ask questions and get voice explanations", icon: <Mic className="w-5 h-5" />, badge: "Voice AI", path: "/voice-stem-tutor", color: "from-chart-3/20 to-chart-3/5" },
     { title: "Challenge Arena", description: "Compete in quizzes and earn rewards", icon: <Lightbulb className="w-5 h-5" />, badge: "Win Prizes", path: "/stem-challenge-arena", color: "from-accent/20 to-accent/5" },
-    { title: "AR STEM Labs", description: "Virtual experiments with AR technology", icon: <Atom className="w-5 h-5" />, badge: "AR Tech", path: "/ar-stem-labs", color: "from-chart-4/20 to-chart-4/5" },
+    // { title: "AR STEM Labs", description: "Virtual experiments with AR technology", icon: <Atom className="w-5 h-5" />, badge: "AR Tech", path: "/ar-stem-labs", color: "from-chart-4/20 to-chart-4/5" },
     { title: "Story Mode", description: "Learn through interactive African stories", icon: <BookOpen className="w-5 h-5" />, badge: "Cultural", path: "/stem-story-mode", color: "from-chart-5/20 to-chart-5/5" },
     { title: "Career Coach", description: "Get personalized STEM career guidance", icon: <GraduationCap className="w-5 h-5" />, badge: "AI Guidance", path: "/ai-career-coach", color: "from-primary/20 to-chart-2/5" },
     { title: "Marketplace", description: "Buy and sell educational content", icon: <FileText className="w-5 h-5" />, badge: "Earn Money", path: "/marketplace", color: "from-chart-2/20 to-chart-2/5" },

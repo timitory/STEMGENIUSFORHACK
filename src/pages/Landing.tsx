@@ -55,9 +55,9 @@ export default function Landing() {
     },
     {
       icon: <Atom className="w-8 h-8" />,
-      title: "AR STEM Labs",
-      description: "Experience virtual 3D experiments in physics, chemistry, and biology",
-      route: "/ar-stem-labs"
+      title: "STEM/ Clinical Labs",
+      description: "Experience virtual 3D labs, clinical simulations, and interactive experiments",
+      route: "/clinical-lab"
     },
     {
       icon: <Video className="w-8 h-8" />,
@@ -652,7 +652,7 @@ export default function Landing() {
               <ul className="space-y-2 text-muted-foreground">
                 <li>AI Homework Helper</li>
                 <li>Voice STEM Tutor</li>
-                <li>AR STEM Labs</li>
+                <li>STEM/Clinical Labs</li>
                 <li>STEM Marketplace</li>
               </ul>
             </div>

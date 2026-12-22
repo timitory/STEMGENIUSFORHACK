@@ -25,6 +25,7 @@ import SellerVerificationStatus from "./pages/seller/SellerVerificationStatus";
 import SellerCentre from "./pages/seller/SellerCentre";
 import DeliveryPartnerPortal from "./pages/DeliveryPartnerPortal";
 import STEMReels from "./pages/STEMReels";
+import ReelDetail from "./pages/ReelDetail";
 import LiveStream from "./pages/LiveStream";
 import UserProfile from "./pages/UserProfile";
 import MyProfile from "./pages/MyProfile";
@@ -127,6 +128,7 @@ const App = () => (
           <Route path="/delivery-partner" element={<DeliveryPartnerPortal />} />
           <Route path="/stem-reels" element={<STEMReels />} />
           <Route path="/reels/:reelId" element={<STEMReels />} />
+          <Route path="/reels/:reelId/details" element={<ReelDetail />} />
           <Route path="/live/:roomId" element={<LiveStream />} />
           <Route path="/profile/:userId" element={<UserProfile />} />
           <Route path="/my-profile" element={<MyProfile />} />

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Store, ShieldCheck, Package, Layers, Banknote, Scale, ScrollText,
-  CheckCircle2, XCircle, Eye, AlertTriangle, Loader2, Plus, Trash2, Star, RefreshCw, Mail, Lock, Truck
+  CheckCircle2, XCircle, Eye, AlertTriangle, Loader2, Plus, Trash2, Star, RefreshCw, Mail, Lock, Truck,
+  ClipboardCheck, MessageSquare, Search
 } from "lucide-react";
 import { AdminLogisticsTab } from "./AdminLogisticsTab";
 import { supabase } from "@/integrations/supabase/client";
@@ -11,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -18,16 +20,20 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
 import {
   APPLICATION_STATUS_META,
+  DEFAULT_SELLER_ONBOARDING_REQUIREMENTS,
   MarketplaceProduct,
   ProductCategory,
   ProductSubcategory,
   SellerApplicationStatus,
+  SellerOnboardingRequirements,
   SellerProfile,
   adminDecisionOnSeller,
   fetchMarketplaceCategories,
+  fetchSellerOnboardingRequirements,
   getMarketplaceEmailStatus,
   invokeEscrowOp,
   invokeKycVerify,
+  saveSellerOnboardingRequirements,
   sendMarketplaceNotification,
   slugifyStoreName,
 } from "@/lib/marketplaceService";
@@ -54,6 +60,7 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
   const [commissionRate, setCommissionRate] = useState("15");
 
   const [sellerFilter, setSellerFilter] = useState("all");
+  const [sellerSearch, setSellerSearch] = useState("");
   const [inspectSeller, setInspectSeller] = useState<SellerProfile | null>(null);
   const [decisionNote, setDecisionNote] = useState("");
   const [internalNote, setInternalNote] = useState("");
@@ -61,6 +68,7 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
   const [processing, setProcessing] = useState(false);
 
   const [prodFilter, setProdFilter] = useState("pending");
+  const [prodSearch, setProdSearch] = useState("");
   const [rejectProd, setRejectProd] = useState<MarketplaceProduct | null>(null);
   const [rejectProdReason, setRejectProdReason] = useState("");
 
@@ -76,19 +84,29 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
   const [payoutRef, setPayoutRef] = useState("");
   const [payoutNote, setPayoutNote] = useState("");
 
-  // Dispute dialog & Escrow / Email ops
+  // Dispute dialog & Escrow / Email / Onboarding ops
   const [dispDialog, setDispDialog] = useState<any | null>(null);
   const [dispStatus, setDispStatus] = useState("under_review");
   const [dispResolution, setDispResolution] = useState("");
-  const [emailStatus, setEmailStatus] = useState<{ email_provider_active: boolean; provider: string; from_address?: string } | null>(null);
+  const [emailStatus, setEmailStatus] = useState<{
+    email_provider_active: boolean;
+    provider: string;
+    from_address?: string;
+    whatsapp_provider_active?: boolean;
+    whatsapp_provider?: string;
+  } | null>(null);
+  const [onboardingReqs, setOnboardingReqs] = useState<SellerOnboardingRequirements>(DEFAULT_SELLER_ONBOARDING_REQUIREMENTS);
+  const [savingOnboarding, setSavingOnboarding] = useState(false);
   const [testingEmail, setTestingEmail] = useState(false);
+  const [testingWhatsapp, setTestingWhatsapp] = useState(false);
+  const [testWaPhone, setTestWaPhone] = useState("");
   const [processingEscrow, setProcessingEscrow] = useState(false);
   const [escrowActionId, setEscrowActionId] = useState<string | null>(null);
 
   const loadAdminMarketplaceData = useCallback(async () => {
     setLoading(true);
     try {
-      const [spRes, stRes, kycRes, docRes, prodRes, catData, payRes, dispRes, logRes, setRes, emailRes] = await Promise.all([
+      const [spRes, stRes, kycRes, docRes, prodRes, catData, payRes, dispRes, logRes, setRes, emailRes, onbReqs] = await Promise.all([
         db.from("seller_profiles").select("*").order("created_at", { ascending: false }),
         db.from("seller_stores").select("*"),
         db.from("seller_kyc_records").select("*"),
@@ -100,6 +118,7 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
         db.from("marketplace_audit_logs").select("*").order("created_at", { ascending: false }).limit(80),
         db.from("marketplace_settings").select("*").eq("key", "commission_rate").maybeSingle(),
         getMarketplaceEmailStatus().catch(() => null),
+        fetchSellerOnboardingRequirements().catch(() => DEFAULT_SELLER_ONBOARDING_REQUIREMENTS),
       ]);
 
       setSellers(spRes.data || []);
@@ -124,6 +143,7 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
       setDisputes(dispRes.data || []);
       setAuditLogs(logRes.data || []);
       setEmailStatus(emailRes);
+      setOnboardingReqs(onbReqs);
       if (setRes.data?.value?.rate != null) {
         setCommissionRate(String(Math.round(Number(setRes.data.value.rate) * 100)));
       }
@@ -173,18 +193,41 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
     }
   };
 
+  const sellerByUserId: Record<string, SellerProfile> = {};
+  for (const s of sellers) sellerByUserId[s.user_id] = s;
+
   const filteredSellers = sellers.filter((s) => {
-    if (sellerFilter === "all") return true;
     if (sellerFilter === "pending_review") {
-      return ["submitted", "under_review", "identity_verification_pending", "business_verification_pending", "action_required"].includes(s.application_status);
+      if (!["submitted", "under_review", "identity_verification_pending", "business_verification_pending", "action_required"].includes(s.application_status)) {
+        return false;
+      }
+    } else if (sellerFilter !== "all" && s.application_status !== sellerFilter) {
+      return false;
     }
-    return s.application_status === sellerFilter;
+    if (sellerSearch.trim()) {
+      const q = sellerSearch.toLowerCase();
+      const st = stores[s.id];
+      const text = [st?.store_name, s.business_name, s.first_name, s.last_name, s.email, s.phone].filter(Boolean).join(" ").toLowerCase();
+      if (!text.includes(q)) return false;
+    }
+    return true;
   });
 
   const filteredProducts = products.filter((p) => {
-    if (prodFilter === "pending") return !p.is_approved && p.moderation_status !== "rejected" && p.moderation_status !== "draft" && !p.is_archived;
-    if (prodFilter === "approved") return p.is_approved && !p.is_archived;
-    if (prodFilter === "rejected") return p.moderation_status === "rejected";
+    if (prodFilter === "pending") {
+      if (!(!p.is_approved && p.moderation_status !== "rejected" && p.moderation_status !== "draft" && !p.is_archived)) return false;
+    } else if (prodFilter === "approved") {
+      if (!(p.is_approved && !p.is_archived)) return false;
+    } else if (prodFilter === "rejected") {
+      if (p.moderation_status !== "rejected") return false;
+    }
+    if (prodSearch.trim()) {
+      const q = prodSearch.toLowerCase();
+      const sellerProf = sellerByUserId[p.author_id];
+      const st = sellerProf ? stores[sellerProf.id] : null;
+      const text = [p.title, p.category, p.product_type, st?.store_name, sellerProf?.business_name, sellerProf?.email].filter(Boolean).join(" ").toLowerCase();
+      if (!text.includes(q)) return false;
+    }
     return true;
   });
 
@@ -243,21 +286,65 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
           <Mail className={`w-4 h-4 mt-0.5 shrink-0 ${emailStatus?.email_provider_active ? "text-emerald-600" : "text-amber-500"}`} />
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-bold text-sm">Transactional Email &amp; Escrow Engine</span>
+              <span className="font-bold text-sm">Transactional Email, WhatsApp &amp; Escrow Engine</span>
               <Badge variant={emailStatus?.email_provider_active ? "default" : "secondary"} className="text-[10px]">
                 {emailStatus?.email_provider_active
                   ? `Email Active (${emailStatus.provider})`
                   : "Email Standby (Add RESEND_API_KEY or SMTP_* in Supabase)"}
               </Badge>
+              <Badge variant={emailStatus?.whatsapp_provider_active ? "default" : "outline"} className="text-[10px]">
+                <MessageSquare className="w-3 h-3 mr-1" />
+                {emailStatus?.whatsapp_provider_active
+                  ? `WhatsApp Alerts Active (${emailStatus.whatsapp_provider})`
+                  : "WhatsApp Alerts Standby (Needs Cloud API / Twilio Secrets)"}
+              </Badge>
             </div>
             <p className="text-muted-foreground mt-0.5">
               {emailStatus?.email_provider_active
-                ? `Live seller & buyer emails dispatching from ${emailStatus.from_address || "configured sender"}.`
+                ? `Live seller & buyer emails dispatching from ${emailStatus.from_address || "configured sender"} pointing to https://stemgenius.tech.`
                 : "In-app notifications are live; add RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS in Supabase Edge Secrets to dispatch real emails."}
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <Input
+              placeholder="Test WhatsApp # (e.g. 080...)"
+              className="h-8 w-44 text-xs"
+              value={testWaPhone}
+              onChange={(e) => setTestWaPhone(e.target.value)}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={testingWhatsapp}
+              onClick={async () => {
+                if (!testWaPhone.trim()) {
+                  toast.error("Enter a recipient phone number to test WhatsApp delivery.");
+                  return;
+                }
+                setTestingWhatsapp(true);
+                try {
+                  const { data, error } = await supabase.functions.invoke("send-marketplace-notification", {
+                    body: { action: "test_whatsapp", toPhone: testWaPhone.trim() },
+                  });
+                  if (error) throw error;
+                  if (data?.sent) {
+                    toast.success(`WhatsApp message dispatched via ${data.provider}!`);
+                  } else {
+                    toast.error(data?.details || data?.error || "WhatsApp dispatch failed.");
+                  }
+                } catch (err: any) {
+                  toast.error(err.message || "WhatsApp test failed");
+                } finally {
+                  setTestingWhatsapp(false);
+                }
+              }}
+            >
+              {testingWhatsapp ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> : <MessageSquare className="w-3.5 h-3.5 mr-1" />}
+              Test WhatsApp
+            </Button>
+          </div>
           <Button
             size="sm"
             variant="outline"
@@ -323,24 +410,36 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
           <TabsTrigger value="payouts" className="text-xs"><Banknote className="w-3.5 h-3.5 mr-1.5" /> Commissions & Payouts</TabsTrigger>
           <TabsTrigger value="disputes" className="text-xs"><Scale className="w-3.5 h-3.5 mr-1.5" /> Disputes</TabsTrigger>
           <TabsTrigger value="logistics" className="text-xs"><Truck className="w-3.5 h-3.5 mr-1.5" /> Delivery &amp; Logistics</TabsTrigger>
+          <TabsTrigger value="onboarding" className="text-xs"><ClipboardCheck className="w-3.5 h-3.5 mr-1.5" /> Onboarding Config</TabsTrigger>
           <TabsTrigger value="audit" className="text-xs"><ScrollText className="w-3.5 h-3.5 mr-1.5" /> Audit Logs</TabsTrigger>
         </TabsList>
 
         {/* TAB 1: SELLERS & KYC */}
         <TabsContent value="sellers" className="space-y-4">
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
-            {["all", "pending_review", "approved", "action_required", "rejected", "suspended"].map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setSellerFilter(st)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
-                  sellerFilter === st ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"
-                }`}
-              >
-                {st.replace(/_/g, " ").toUpperCase()}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
+              {["all", "pending_review", "approved", "action_required", "rejected", "suspended"].map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setSellerFilter(st)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
+                    sellerFilter === st ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"
+                  }`}
+                >
+                  {st.replace(/_/g, " ").toUpperCase()}
+                </button>
+              ))}
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-2.5" />
+              <Input
+                placeholder="Search sellers or stores..."
+                className="pl-8 h-8 text-xs"
+                value={sellerSearch}
+                onChange={(e) => setSellerSearch(e.target.value)}
+              />
+            </div>
           </div>
 
           {filteredSellers.length === 0 ? (
@@ -387,76 +486,124 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
 
         {/* TAB 2: PRODUCT MODERATION */}
         <TabsContent value="moderation" className="space-y-4">
-          <div className="flex gap-2">
-            {["pending", "approved", "rejected", "all"].map((f) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => setProdFilter(f)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize ${
-                  prodFilter === f ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"
-                }`}
-              >
-                {f}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-2 flex-wrap">
+              {[
+                {
+                  key: "pending",
+                  label: `Pending (${products.filter((p) => !p.is_approved && p.moderation_status !== "rejected" && p.moderation_status !== "draft" && !p.is_archived).length})`,
+                },
+                {
+                  key: "approved",
+                  label: `Approved (${products.filter((p) => p.is_approved && !p.is_archived).length})`,
+                },
+                {
+                  key: "rejected",
+                  label: `Rejected (${products.filter((p) => p.moderation_status === "rejected").length})`,
+                },
+                {
+                  key: "all",
+                  label: `All (${products.length})`,
+                },
+              ].map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setProdFilter(f.key)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
+                    prodFilter === f.key ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-2.5" />
+              <Input
+                placeholder="Search products or sellers..."
+                className="pl-8 h-8 text-xs"
+                value={prodSearch}
+                onChange={(e) => setProdSearch(e.target.value)}
+              />
+            </div>
           </div>
 
-          <div className="space-y-2.5">
-            {filteredProducts.map((p) => (
-              <Card key={p.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  {p.cover_image_url && <img src={p.cover_image_url} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" />}
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <p className="font-bold text-sm truncate">{p.title}</p>
-                      <Badge variant="outline" className="text-[10px]">{p.category}</Badge>
-                      <Badge variant="secondary" className="text-[10px]">{p.product_type}</Badge>
-                      {p.is_featured && <Badge className="text-[10px] bg-amber-500/15 text-amber-500 border-0">Featured</Badge>}
+          {filteredProducts.length === 0 ? (
+            <Card className="p-8 text-center text-sm text-muted-foreground">
+              No marketplace products match the "{prodFilter}" filter.
+            </Card>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredProducts.map((p) => {
+                const sellerProf = sellerByUserId[p.author_id];
+                const st = sellerProf ? stores[sellerProf.id] : null;
+                const sellerLabel = st?.store_name || sellerProf?.business_name || (sellerProf ? `${sellerProf.first_name || ""} ${sellerProf.last_name || ""}`.trim() : null) || "Seller";
+                return (
+                  <Card key={p.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {p.cover_image_url && <img src={p.cover_image_url} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" />}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="font-bold text-sm truncate">{p.title}</p>
+                          <Badge variant="outline" className="text-[10px]">{p.category}</Badge>
+                          <Badge variant="secondary" className="text-[10px]">{p.product_type}</Badge>
+                          <Badge className={`text-[10px] border-0 ${p.is_approved ? "bg-emerald-500/15 text-emerald-600" : p.moderation_status === "rejected" ? "bg-destructive/15 text-destructive" : "bg-amber-500/15 text-amber-600"}`}>
+                            {p.is_approved ? "Approved" : (p.moderation_status || "pending").toUpperCase()}
+                          </Badge>
+                          {p.is_featured && <Badge className="text-[10px] bg-amber-500/15 text-amber-500 border-0">Featured</Badge>}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Store: <span className="font-medium text-foreground">{sellerLabel}</span> · ₦{Number(p.price).toLocaleString()} · {p.requires_delivery ? `Stock: ${p.stock_quantity}` : "Digital/Service"}
+                        </p>
+                      </div>
                     </div>
-                    <p className="text-xs text-muted-foreground">₦{Number(p.price).toLocaleString()} · {p.requires_delivery ? `Stock: ${p.stock_quantity}` : "Digital/Service"}</p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {!p.is_approved && (
-                    <Button
-                      size="sm"
-                      onClick={async () => {
-                        await db.from("books").update({ is_approved: true, moderation_status: "approved", moderation_reason: null }).eq("id", p.id);
-                        await db.from("marketplace_audit_logs").insert({ action: "product_approved", entity_type: "product", entity_id: p.id, actor_role: "admin" });
-                        await sendMarketplaceNotification({
-                          userId: p.author_id,
-                          title: "Listing Approved!",
-                          message: `"${p.title}" is now live on the STEM Genius Marketplace.`,
-                          actionUrl: "/seller/catalogue",
-                        });
-                        toast.success(`Approved "${p.title}"`);
-                        onLogActivity("Approved marketplace product", "book", p.id, p.title);
-                        await loadAdminMarketplaceData();
-                        onRefreshParent?.();
-                      }}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={async () => {
-                      await db.from("books").update({ is_featured: !p.is_featured }).eq("id", p.id);
-                      toast.success(p.is_featured ? "Unfeatured" : "Marked Featured");
-                      await loadAdminMarketplaceData();
-                    }}
-                  >
-                    <Star className="w-3.5 h-3.5 mr-1" /> {p.is_featured ? "Unfeature" : "Feature"}
-                  </Button>
-                  <Button size="sm" variant="destructive" onClick={() => { setRejectProd(p); setRejectProdReason(""); }}>
-                    <XCircle className="w-3.5 h-3.5 mr-1" /> Reject
-                  </Button>
-                </div>
-              </Card>
-            ))}
-          </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button size="sm" variant="ghost" onClick={() => window.open(`/marketplace/book/${p.id}`, "_blank")}>
+                        <Eye className="w-3.5 h-3.5 mr-1" /> Preview
+                      </Button>
+                      {!p.is_approved && (
+                        <Button
+                          size="sm"
+                          onClick={async () => {
+                            const { error } = await db.from("books").update({ is_approved: true, moderation_status: "approved", moderation_reason: null }).eq("id", p.id);
+                            if (error) return toast.error(error.message || "Failed to approve");
+                            await db.from("marketplace_audit_logs").insert({ action: "product_approved", entity_type: "product", entity_id: p.id, actor_role: "admin" });
+                            await sendMarketplaceNotification({
+                              userId: p.author_id,
+                              title: "Listing Approved!",
+                              message: `"${p.title}" is now live on the STEM Genius Marketplace.`,
+                              actionUrl: "/seller/catalogue",
+                            });
+                            toast.success(`Approved "${p.title}"`);
+                            onLogActivity("Approved marketplace product", "book", p.id, p.title);
+                            await loadAdminMarketplaceData();
+                            onRefreshParent?.();
+                          }}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          await db.from("books").update({ is_featured: !p.is_featured }).eq("id", p.id);
+                          toast.success(p.is_featured ? "Unfeatured" : "Marked Featured");
+                          await loadAdminMarketplaceData();
+                        }}
+                      >
+                        <Star className="w-3.5 h-3.5 mr-1" /> {p.is_featured ? "Unfeature" : "Feature"}
+                      </Button>
+                      <Button size="sm" variant="destructive" onClick={() => { setRejectProd(p); setRejectProdReason(""); }}>
+                        <XCircle className="w-3.5 h-3.5 mr-1" /> {p.is_approved ? "Revoke / Reject" : "Reject"}
+                      </Button>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
         </TabsContent>
 
         {/* TAB 3: DYNAMIC CATEGORIES */}
@@ -689,6 +836,81 @@ export function MarketplaceAdminManagement({ onLogActivity, onRefreshParent }: M
         {/* TAB 5B: DELIVERY & LOGISTICS */}
         <TabsContent value="logistics">
           <AdminLogisticsTab onLogActivity={onLogActivity} />
+        </TabsContent>
+
+        {/* TAB 5C: SELLER ONBOARDING REQUIREMENTS & WHATSAPP ALERTS CONFIG */}
+        <TabsContent value="onboarding" className="space-y-4">
+          <Card className="p-5 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+              <div>
+                <h3 className="text-base font-bold">Seller Onboarding Fields &amp; Document Toggles</h3>
+                <p className="text-xs text-muted-foreground">
+                  Control which details, KYC fields, and uploaded documents are collected from new sellers during registration.
+                </p>
+              </div>
+              <Button
+                disabled={savingOnboarding}
+                onClick={async () => {
+                  setSavingOnboarding(true);
+                  try {
+                    await saveSellerOnboardingRequirements(onboardingReqs);
+                    await db.from("marketplace_audit_logs").insert({
+                      action: "updated_seller_onboarding_requirements",
+                      entity_type: "marketplace_settings",
+                      entity_id: "seller_onboarding_requirements",
+                      actor_role: "admin",
+                      details: onboardingReqs,
+                    });
+                    onLogActivity("Updated seller onboarding requirements", "marketplace_settings", "seller_onboarding_requirements", "Toggled seller registration fields & documents");
+                    toast.success("Seller onboarding requirements saved!");
+                  } catch (err: any) {
+                    toast.error(err.message || "Failed to save onboarding configuration");
+                  } finally {
+                    setSavingOnboarding(false);
+                  }
+                }}
+              >
+                {savingOnboarding ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" />}
+                Save Configuration
+              </Button>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-4">
+              {[
+                { key: "collect_personal_info", title: "Collect Personal Info Stage", desc: "Include Stage 2 personal identity details in Seller Onboarding." },
+                { key: "require_date_of_birth", title: "Require Date of Birth", desc: "Make Date of Birth mandatory in Personal Information." },
+                { key: "require_gender", title: "Require Gender Field", desc: "Make Gender selection mandatory in Personal Information." },
+                { key: "require_residential_address", title: "Require Residential Address & State", desc: "Require street address, state, and city from sellers." },
+                { key: "collect_kyc_nin", title: "Collect KYC / Identity Stage", desc: "Include Stage 3 National ID / KYC verification during registration." },
+                { key: "require_nin", title: "Require NIN / ID Submission", desc: "Require 11-digit NIN or Government ID verification submission." },
+                { key: "require_id_card_doc", title: "Require Govt ID Card Document Upload", desc: "Require uploading an ID card/slip to the private KYC vault." },
+                { key: "require_address_proof_doc", title: "Require Proof of Address Document", desc: "Require uploading a utility bill / proof of address document." },
+                { key: "collect_business_info", title: "Collect Business Profile Stage", desc: "Include Stage 4 business type, description & CAC details." },
+                { key: "require_cac_for_business", title: "Require CAC # for Registered Businesses", desc: "Require RC/BN number for non-individual business sellers." },
+                { key: "require_cac_for_individual", title: "Require CAC # for Individual Sellers", desc: "Require CAC registration even for sole individual creators." },
+                { key: "require_cac_doc_for_business", title: "Require CAC Document Upload (Business)", desc: "Require uploading a CAC certificate for business accounts." },
+                { key: "collect_storefront_info", title: "Collect Storefront Setup Stage", desc: "Include Stage 5 custom store name, slug, logo, banner & policies." },
+                { key: "collect_banking_payout", title: "Collect Banking & Payout Stage", desc: "Include Stage 6 Nigerian bank payout account setup." },
+                { key: "require_banking_details", title: "Require Bank Account Details", desc: "Make bank name & 10-digit NUBAN mandatory before applying." },
+                { key: "require_agreements", title: "Require Seller Policy Agreements", desc: "Require Stage 7 merchant compliance agreement checkboxes." },
+                { key: "send_whatsapp_order_alerts", title: "Send WhatsApp Order Alerts to Sellers", desc: "Automatically dispatch STEM Genius WhatsApp order summaries to sellers when orders are paid (requires WhatsApp API secrets)." },
+              ].map((item) => {
+                const k = item.key as keyof SellerOnboardingRequirements;
+                return (
+                  <div key={item.key} className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-border bg-muted/20">
+                    <div>
+                      <p className="text-sm font-semibold">{item.title}</p>
+                      <p className="text-xs text-muted-foreground mt-0.5">{item.desc}</p>
+                    </div>
+                    <Switch
+                      checked={Boolean(onboardingReqs[k])}
+                      onCheckedChange={(val) => setOnboardingReqs((prev) => ({ ...prev, [k]: Boolean(val) }))}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
         </TabsContent>
 
         {/* TAB 6: AUDIT LOGS */}

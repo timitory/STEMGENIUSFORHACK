@@ -37,6 +37,7 @@ async function notifyParty(
   const smtpPass = Deno.env.get("SMTP_PASS") || "";
   const smtpPort = Number(Deno.env.get("SMTP_PORT") || 465);
   const fromAddress = Deno.env.get("MARKETPLACE_FROM_EMAIL") || "STEM Genius <noreply@stemgenius.tech>";
+  const appOrigin = (Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.tech").replace(/\/+$/, "");
   if (!resendKey && !(smtpHost && smtpUser && smtpPass)) return { emailSent: false };
 
   const { data: sellerProf } = await serviceClient
@@ -51,7 +52,10 @@ async function notifyParty(
   }
   if (!email) return { emailSent: false };
 
-  const html = `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:24px;"><h2>${title}</h2><p>${message}</p><p style="margin-top:20px;color:#64748b;font-size:12px;">STEM Genius Marketplace Escrow</p></div>`;
+  const normalizedAction = actionUrl.startsWith("http")
+    ? actionUrl
+    : `${appOrigin}${actionUrl.startsWith("/") ? actionUrl : `/${actionUrl}`}`;
+  const html = `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;"><h2 style="margin:0 0 12px;color:#0f172a;">${title}</h2><p style="margin:0 0 18px;color:#334155;">${message}</p><a href="${normalizedAction}" style="display:inline-block;padding:10px 16px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;">Open in STEM Genius</a><p style="margin:20px 0 0;color:#64748b;font-size:12px;">STEM Genius Marketplace Escrow</p></div>`;
   if (resendKey) {
     const r = await fetch("https://api.resend.com/emails", {
       method: "POST",

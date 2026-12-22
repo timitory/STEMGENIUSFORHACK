@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft, Download, ShoppingCart, Truck, Lock, Eye, Star, Package,
-  ShieldCheck, Store, Plus, Minus, ChevronRight, CheckCircle2, RotateCcw, Clock
+  ShieldCheck, Store, Plus, Minus, ChevronRight, CheckCircle2, RotateCcw, Clock, Share2, LogIn, UserPlus
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -47,6 +47,7 @@ export default function BookReader() {
   const [reviewComment, setReviewComment] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [authPromptOpen, setAuthPromptOpen] = useState(false);
   const [cartCount, setCartCount] = useState(() => getCartItems().reduce((s, i) => s + i.quantity, 0));
   const [deliveryInfo, setDeliveryInfo] = useState({ address: "", city: "", state: "", phone: "" });
 
@@ -99,9 +100,19 @@ export default function BookReader() {
       const { data: { user } } = await supabase.auth.getUser();
       setCurrentUserId(user?.id || null);
 
-      const { data: bookData, error: bookError } = await supabase.from("books").select("*").eq("id", bookId).single();
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bookId || "");
+      const { data: bookData, error: bookError } = isUuid
+        ? await supabase.from("books").select("*").eq("id", bookId!).maybeSingle()
+        : await db.from("books").select("*").eq("slug", bookId!).maybeSingle();
+
       if (bookError) throw bookError;
+      if (!bookData) {
+        setBook(null);
+        return;
+      }
       setBook(bookData);
+
+      const resolvedBookId = bookData.id;
 
       const [
         { data: sellerProfile },
@@ -113,10 +124,10 @@ export default function BookReader() {
       ] = await Promise.all([
         supabase.from("profiles").select("name").eq("id", bookData.author_id).maybeSingle(),
         db.from("seller_stores").select("id, store_name, store_slug, is_verified, is_active, policies, location_state").eq("user_id", bookData.author_id).maybeSingle(),
-        db.from("product_variants").select("*").eq("product_id", bookId).eq("is_active", true).order("display_order"),
-        db.from("product_reviews").select("*").eq("product_id", bookId).eq("is_hidden", false).order("created_at", { ascending: false }),
-        supabase.from("product_images").select("image_url").eq("book_id", bookId!).order("display_order"),
-        db.from("books").select("id, title, price, is_free, cover_image_url, category, product_type").eq("is_approved", true).eq("is_archived", false).eq("category", bookData.category).neq("id", bookId!).limit(4),
+        db.from("product_variants").select("*").eq("product_id", resolvedBookId).eq("is_active", true).order("display_order"),
+        db.from("product_reviews").select("*").eq("product_id", resolvedBookId).eq("is_hidden", false).order("created_at", { ascending: false }),
+        supabase.from("product_images").select("image_url").eq("book_id", resolvedBookId).order("display_order"),
+        db.from("books").select("id, title, price, is_free, cover_image_url, category, product_type").eq("is_approved", true).eq("is_archived", false).eq("category", bookData.category).neq("id", resolvedBookId).limit(4),
       ]);
 
       if (sellerProfile) setSellerName(sellerProfile.name);
@@ -140,7 +151,7 @@ export default function BookReader() {
           const { data: purchases } = await supabase
             .from("book_purchases")
             .select("*")
-            .eq("book_id", bookId!)
+            .eq("book_id", resolvedBookId)
             .eq("buyer_id", user.id)
             .eq("payment_status", "completed")
             .order("purchased_at", { ascending: false })
@@ -166,17 +177,57 @@ export default function BookReader() {
     }
   };
 
+  const getProductShareUrl = () => {
+    const idOrSlug = book?.id || bookId;
+    return `${window.location.origin}/marketplace/product/${idOrSlug}`;
+  };
+
+  const handleShareProduct = async () => {
+    const shareUrl = getProductShareUrl();
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: book?.title || "STEM Genius Marketplace Product",
+          text: `Check out "${book?.title}" on STEM Genius Marketplace`,
+          url: shareUrl,
+        });
+        return;
+      }
+    } catch {
+      // Fallback to clipboard copy if user cancels native share or unsupported
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      toast.success("Product link copied! Anyone can open this URL to view & purchase.");
+    } catch {
+      toast.error("Could not copy link");
+    }
+  };
+
+  const initiateBuyNow = () => {
+    if (!currentUserId) {
+      setAuthPromptOpen(true);
+      return;
+    }
+    if (book?.requires_delivery) {
+      setShowDeliveryDialog(true);
+    } else {
+      handlePurchase();
+    }
+  };
+
   const handlePurchase = async (deliveryData?: typeof deliveryInfo) => {
     setIsPurchasing(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) {
-        toast.error("Please sign in to purchase");
-        navigate("/auth");
+        setShowDeliveryDialog(false);
+        setAuthPromptOpen(true);
         return;
       }
+      const resolvedId = book?.id || bookId;
       const { data: sessionData, error } = await supabase.functions.invoke("create-checkout", {
-        body: { bookId, variantId: selectedVariantId, quantity, deliveryInfo: deliveryData },
+        body: { bookId: resolvedId, variantId: selectedVariantId, quantity, deliveryInfo: deliveryData },
       });
       if (error) throw error;
       if (sessionData?.freeOrder) {
@@ -252,13 +303,22 @@ export default function BookReader() {
             <span className="truncate font-medium text-foreground hidden md:block max-w-xs">{book.title}</span>
           </div>
           <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={handleShareProduct} title="Copy shareable product link">
+              <Share2 className="w-4 h-4 sm:mr-1.5" /> <span className="hidden sm:inline">Share</span>
+            </Button>
             <Button variant="outline" size="sm" onClick={() => navigate("/cart")} className="relative">
               <ShoppingCart className="w-4 h-4 sm:mr-1.5" /> <span className="hidden sm:inline">Cart</span>
               {cartCount > 0 && <Badge className="ml-1 h-5 px-1.5 text-[10px]">{cartCount}</Badge>}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => navigate("/my-orders")}>
-              <Package className="w-4 h-4 sm:mr-1.5" /> <span className="hidden sm:inline">My Orders</span>
-            </Button>
+            {currentUserId ? (
+              <Button variant="outline" size="sm" onClick={() => navigate("/my-orders")}>
+                <Package className="w-4 h-4 sm:mr-1.5" /> <span className="hidden sm:inline">My Orders</span>
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => navigate(`/auth?returnUrl=${encodeURIComponent(`/marketplace/product/${book.id}`)}`)}>
+                <LogIn className="w-4 h-4 sm:mr-1.5" /> <span>Sign In</span>
+              </Button>
+            )}
           </div>
         </div>
       </header>
@@ -416,7 +476,7 @@ export default function BookReader() {
               {!book.is_free && (
                 <div className="grid sm:grid-cols-2 gap-3">
                   <Button
-                    onClick={() => (isPhysicalProduct ? setShowDeliveryDialog(true) : handlePurchase())}
+                    onClick={initiateBuyNow}
                     disabled={isPurchasing || outOfStock}
                     size="lg"
                     className="w-full"
@@ -456,6 +516,14 @@ export default function BookReader() {
                   </Button>
                 </div>
               )}
+
+              {/* Unique Shareable Product Link */}
+              <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-muted/40 border border-border/60 text-xs">
+                <span className="truncate text-muted-foreground font-mono">{getProductShareUrl()}</span>
+                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 shrink-0 gap-1 text-primary" onClick={handleShareProduct}>
+                  <Share2 className="w-3.5 h-3.5" /> Copy / Share Link
+                </Button>
+              </div>
 
               {/* Quick Trust & Delivery Specs */}
               <div className="grid sm:grid-cols-3 gap-2.5 pt-2 text-xs">
@@ -616,7 +684,7 @@ export default function BookReader() {
             <h2 className="text-lg font-bold">More in {book.category}</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {relatedProducts.map((rp) => (
-                <Card key={rp.id} className="overflow-hidden cursor-pointer hover:border-primary/40" onClick={() => navigate(`/marketplace/book/${rp.id}`)}>
+                <Card key={rp.id} className="overflow-hidden cursor-pointer hover:border-primary/40" onClick={() => navigate(`/marketplace/product/${rp.id}`)}>
                   <div className="aspect-[16/10] bg-muted">
                     {rp.cover_image_url && <img src={rp.cover_image_url} alt={rp.title} className="w-full h-full object-cover" />}
                   </div>
@@ -662,6 +730,40 @@ export default function BookReader() {
               {isPurchasing ? "Redirecting to Stripe..." : `Pay ₦${(activePrice * quantity + Number(book.delivery_fee || 0) * quantity).toLocaleString()} with Escrow`}
             </Button>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={authPromptOpen} onOpenChange={setAuthPromptOpen}>
+        <DialogContent className="sm:max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Lock className="w-4 h-4 text-primary" /> Sign In to Complete Your Purchase
+            </DialogTitle>
+            <DialogDescription>
+              Visitors can browse and inspect any product freely, but you need a STEM Genius account to initiate checkout, track your order, and protect your payment under Escrow.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 pt-2">
+            <Button
+              className="w-full gap-2"
+              onClick={() => {
+                setAuthPromptOpen(false);
+                navigate(`/auth?returnUrl=${encodeURIComponent(`/marketplace/product/${book.id}`)}`);
+              }}
+            >
+              <LogIn className="w-4 h-4" /> Sign In &amp; Continue Purchase
+            </Button>
+            <Button
+              variant="outline"
+              className="w-full gap-2"
+              onClick={() => {
+                setAuthPromptOpen(false);
+                navigate(`/auth?mode=signup&returnUrl=${encodeURIComponent(`/marketplace/product/${book.id}`)}`);
+              }}
+            >
+              <UserPlus className="w-4 h-4" /> Create Free Account
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
 

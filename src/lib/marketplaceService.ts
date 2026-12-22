@@ -740,11 +740,81 @@ export async function invokeEscrowOp(body: Record<string, any>) {
   return data;
 }
 
+export interface SellerOnboardingRequirements {
+  collect_personal_info: boolean;
+  require_date_of_birth: boolean;
+  require_gender: boolean;
+  require_residential_address: boolean;
+  collect_kyc_nin: boolean;
+  require_nin: boolean;
+  collect_business_info: boolean;
+  require_cac_for_business: boolean;
+  require_cac_for_individual: boolean;
+  collect_storefront_info: boolean;
+  collect_banking_payout: boolean;
+  require_banking_details: boolean;
+  require_id_card_doc: boolean;
+  require_address_proof_doc: boolean;
+  require_cac_doc_for_business: boolean;
+  require_agreements: boolean;
+  send_whatsapp_order_alerts: boolean;
+}
+
+export const DEFAULT_SELLER_ONBOARDING_REQUIREMENTS: SellerOnboardingRequirements = {
+  collect_personal_info: true,
+  require_date_of_birth: true,
+  require_gender: false,
+  require_residential_address: true,
+  collect_kyc_nin: true,
+  require_nin: true,
+  collect_business_info: true,
+  require_cac_for_business: true,
+  require_cac_for_individual: false,
+  collect_storefront_info: true,
+  collect_banking_payout: true,
+  require_banking_details: true,
+  require_id_card_doc: true,
+  require_address_proof_doc: false,
+  require_cac_doc_for_business: true,
+  require_agreements: true,
+  send_whatsapp_order_alerts: true,
+};
+
+export async function fetchSellerOnboardingRequirements(): Promise<SellerOnboardingRequirements> {
+  const { data } = await db
+    .from("marketplace_settings")
+    .select("value")
+    .eq("key", "seller_onboarding_requirements")
+    .maybeSingle();
+  return {
+    ...DEFAULT_SELLER_ONBOARDING_REQUIREMENTS,
+    ...(data?.value || {}),
+  };
+}
+
+export async function saveSellerOnboardingRequirements(reqs: SellerOnboardingRequirements) {
+  const { error } = await db
+    .from("marketplace_settings")
+    .upsert({
+      key: "seller_onboarding_requirements",
+      value: reqs,
+      updated_at: new Date().toISOString(),
+    });
+  if (error) throw error;
+}
+
 export async function getMarketplaceEmailStatus() {
   const { data, error } = await supabase.functions.invoke("send-marketplace-notification", {
     body: { action: "status" },
   });
-  if (error) return { email_provider_active: false, provider: "none" };
+  if (error) {
+    return {
+      email_provider_active: false,
+      provider: "none",
+      whatsapp_provider_active: false,
+      whatsapp_provider: "none",
+    };
+  }
   return data;
 }
 

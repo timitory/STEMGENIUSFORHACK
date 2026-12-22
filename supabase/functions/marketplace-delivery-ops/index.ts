@@ -48,7 +48,7 @@ async function dispatchNotification(
   const smtpPass = Deno.env.get("SMTP_PASS") || "";
   const smtpPort = Number(Deno.env.get("SMTP_PORT") || 465);
   const fromAddress = Deno.env.get("MARKETPLACE_FROM_EMAIL") || "STEM Genius <noreply@stemgenius.tech>";
-  const appOrigin = Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.netlify.app";
+  const appOrigin = (Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.tech").replace(/\/+$/, "");
   if (!resendKey && !(smtpHost && smtpUser && smtpPass)) return { emailSent: false };
 
   const { data: sellerProf } = await serviceClient
@@ -67,7 +67,7 @@ async function dispatchNotification(
     <div style="font-family:Inter,Arial,sans-serif;max-width:580px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
       <h2 style="margin:0 0 12px;color:#0f172a;font-size:19px;">${params.title}</h2>
       <p style="margin:0 0 20px;color:#334155;font-size:15px;line-height:1.6;">${params.message}</p>
-      <a href="${appOrigin}${params.actionUrl}" style="display:inline-block;padding:10px 18px;background:#2563eb;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;">View in STEM Genius</a>
+      <a href="${params.actionUrl.startsWith("http") ? params.actionUrl : `${appOrigin}${params.actionUrl.startsWith("/") ? params.actionUrl : `/${params.actionUrl}`}`}" style="display:inline-block;padding:10px 18px;background:#2563eb;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;">View in STEM Genius</a>
       <p style="margin:24px 0 0;color:#64748b;font-size:12px;">STEM Genius Marketplace Delivery &amp; Fulfilment</p>
     </div>
   `;

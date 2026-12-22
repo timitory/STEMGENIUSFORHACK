@@ -8,8 +8,9 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { notifyReelLike } from "@/lib/notifications";
-import { Heart, MessageCircle, Share2, Play, Pause, Upload, Video, Radio, Download, ArrowLeft, ChevronUp, ChevronDown, Eye, Plus, Music, Loader2, Volume2, VolumeX, Bookmark, MoreHorizontal, Verified, AlertCircle, Search } from "lucide-react";
+import { Heart, MessageCircle, Share2, Play, Pause, Upload, Video, Radio, Download, ArrowLeft, ChevronUp, ChevronDown, Eye, Plus, Music, Loader2, Volume2, VolumeX, Bookmark, MoreHorizontal, Verified, AlertCircle, Search, BookOpen, Sparkles, Camera } from "lucide-react";
 import { CameraRecorder } from "@/components/reels/CameraRecorder";
+import { VideoEditor } from "@/components/reels/VideoEditor";
 import { CommentSection } from "@/components/reels/CommentSection";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -49,8 +50,10 @@ const STEMReels = () => {
   const [savedReels, setSavedReels] = useState<Set<string>>(new Set());
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
   const [uploadData, setUploadData] = useState({ title: "", description: "", videoFile: null as File | null });
+  const [uploadEditorFile, setUploadEditorFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [videoProgressPct, setVideoProgressPct] = useState(0);
   const [searchDialogOpen, setSearchDialogOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedSearchCategory, setSelectedSearchCategory] = useState("all");
@@ -136,13 +139,15 @@ const STEMReels = () => {
     }
   }, [currentIndex, reels, user, anonViewCount, anonServerCount]);
 
-  // Track anonymous visitor watch time; count as watched after meaningful playback (>= 5s or 40% of short video)
+  // Track anonymous visitor watch time & playback progress bar
   const handleVideoTimeUpdate = async () => {
+    const vid = videoRef.current;
+    if (vid && vid.duration && isFinite(vid.duration) && vid.duration > 0) {
+      setVideoProgressPct(Math.min(100, (vid.currentTime / vid.duration) * 100));
+    }
     if (user) return;
     const currentReel = reels[currentIndex];
-    if (!currentReel) return;
-    const vid = videoRef.current;
-    if (!vid) return;
+    if (!currentReel || !vid) return;
 
     const reelId = currentReel.id;
     const threshold = vid.duration && isFinite(vid.duration) ? Math.min(5, Math.max(2, vid.duration * 0.4)) : 5;
@@ -412,7 +417,20 @@ const STEMReels = () => {
       return;
     }
     setUploadData(p => ({ ...p, videoFile: file }));
-    toast.success(`Video selected: ${(file.size / (1024 * 1024)).toFixed(1)} MB (Direct full-fidelity upload)`);
+    toast.success(`Selected "${file.name}" (${(file.size / (1024 * 1024)).toFixed(1)} MB). Click "Open Studio Editor" to trim, adjust, or add overlays.`);
+  };
+
+  const handleOpenUploadEditor = () => {
+    if (!user) {
+      requireAuth("Please log in or register to edit and upload STEM Reels.");
+      return;
+    }
+    if (!uploadData.videoFile) {
+      toast.error("Please select a video file first.");
+      return;
+    }
+    setUploadEditorFile(uploadData.videoFile);
+    setUploadDialogOpen(false);
   };
 
   const handleUpload = async () => {
@@ -592,10 +610,10 @@ const STEMReels = () => {
         </div>
         <h2 className="text-xl font-bold text-foreground mb-2">No Reels Yet</h2>
         <p className="text-sm text-muted-foreground mb-6 text-center">Be the first to create a STEM Reel!</p>
-        <div className="flex flex-col sm:flex-row gap-3 items-center w-full">
+        <div className="flex flex-col sm:flex-row gap-3 items-center justify-center w-full max-w-sm">
           <CameraRecorder onVideoRecorded={fetchReels} />
           <Button variant="outline" onClick={() => setUploadDialogOpen(true)} className="gap-2 w-full sm:w-auto">
-            <Upload className="w-4 h-4 mr-2" /> Upload
+            <Upload className="w-4 h-4 mr-2" /> Upload &amp; Edit
           </Button>
         </div>
         <Button variant="ghost" className="mt-4 text-muted-foreground" onClick={() => user ? navigate("/dashboard") : navigate("/")}>
@@ -606,9 +624,9 @@ const STEMReels = () => {
         <Dialog open={uploadDialogOpen} onOpenChange={setUploadDialogOpen}>
           <DialogContent className="bg-card border-border max-w-md">
             <DialogHeader>
-              <DialogTitle>Upload STEM Reel</DialogTitle>
+              <DialogTitle>Upload &amp; Edit STEM Reel</DialogTitle>
               <DialogDescription>
-                Direct high-fidelity upload. Up to 72MB (Android), 287.6MB (iOS), or 500MB (Web). Video length up to 60 minutes.
+                Select your video, add a title &amp; detailed explanation, and open Studio Editor to trim, rotate, filter, caption, or mix music before publishing.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-3">
@@ -619,11 +637,11 @@ const STEMReels = () => {
                 className="bg-secondary border-border/50"
               />
               <Textarea
-                placeholder="Description & hashtags (optional)"
+                placeholder="Full video explanation, formulas, study notes & hashtags..."
                 value={uploadData.description}
                 onChange={e => setUploadData(p => ({ ...p, description: e.target.value }))}
                 className="bg-secondary border-border/50"
-                rows={3}
+                rows={4}
               />
               <div
                 className="border-2 border-dashed border-border/50 rounded-xl p-6 text-center cursor-pointer hover:border-primary/40 transition-colors bg-secondary/20"
@@ -635,8 +653,8 @@ const STEMReels = () => {
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
                   {uploadData.videoFile
-                    ? `${(uploadData.videoFile.size / (1024 * 1024)).toFixed(1)} MB • Direct high-quality upload`
-                    : "Supports MP4, WebM, MOV up to 500MB (Max 60 mins)"}
+                    ? `${(uploadData.videoFile.size / (1024 * 1024)).toFixed(1)} MB ready`
+                    : "Supports MP4, WebM, MOV up to 500MB"}
                 </p>
                 <input
                   id="video-upload"
@@ -647,13 +665,12 @@ const STEMReels = () => {
                 />
               </div>
 
-              {/* Upload Progress */}
               {isUploading && (
                 <div className="p-3 rounded-lg bg-secondary/60 border border-primary/20 space-y-1.5 animate-in fade-in duration-200">
                   <div className="flex items-center justify-between text-xs text-foreground">
                     <span className="flex items-center gap-1.5">
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
-                      Uploading direct to STEM Reels cloud...
+                      Uploading STEM Reel...
                     </span>
                     <span className="font-semibold text-primary">{uploadProgress}%</span>
                   </div>
@@ -666,23 +683,47 @@ const STEMReels = () => {
                 </div>
               )}
 
-              <Button
-                onClick={handleUpload}
-                disabled={isUploading || !uploadData.videoFile}
-                className="w-full bg-primary hover:bg-primary/90"
-              >
-                {isUploading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    Uploading Reel...
-                  </>
-                ) : (
-                  "Upload Reel"
-                )}
-              </Button>
+              <div className="space-y-2 pt-1">
+                <Button
+                  type="button"
+                  onClick={handleOpenUploadEditor}
+                  disabled={isUploading || !uploadData.videoFile}
+                  className="w-full bg-primary hover:bg-primary/90 gap-2"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  Edit &amp; Adjust Video in Studio Before Publishing
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleUpload}
+                  disabled={isUploading || !uploadData.videoFile}
+                  className="w-full text-xs"
+                >
+                  {isUploading ? "Uploading..." : "Publish Directly Without Editing"}
+                </Button>
+              </div>
             </div>
           </DialogContent>
         </Dialog>
+
+        {uploadEditorFile && (
+          <VideoEditor
+            videoBlob={uploadEditorFile}
+            initialTitle={uploadData.title}
+            initialDescription={uploadData.description}
+            sourceLabel={uploadEditorFile.name}
+            onSave={() => {
+              setUploadEditorFile(null);
+              setUploadData({ title: "", description: "", videoFile: null });
+              fetchReels();
+            }}
+            onClose={() => {
+              setUploadEditorFile(null);
+              setUploadDialogOpen(true);
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -710,61 +751,38 @@ const STEMReels = () => {
   return (
     <div
       ref={containerRef}
-      className="h-screen bg-black relative overflow-hidden select-none"
+      className="h-screen bg-zinc-950 text-white flex flex-col overflow-hidden select-none"
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
       onWheel={handleWheel}
     >
-      {/* Preview Banner */}
-      {!user && isPreviewAvailable && (
-        <div className="absolute top-16 left-4 right-4 z-50">
-          <Alert className="border-blue-200 bg-blue-50">
-            <AlertCircle className="h-4 w-4 text-blue-600" />
-            <AlertDescription className="text-blue-800 text-sm">
-              Preview mode - Login to upload reels and interact with content.
-            </AlertDescription>
-          </Alert>
-        </div>
-      )}
-
-      {/* Video */}
-      <video
-        ref={videoRef}
-        src={currentReel.video_url}
-        className="absolute inset-0 w-full h-full object-contain"
-        loop
-        playsInline
-        autoPlay
-        onClick={togglePlay}
-        onTimeUpdate={handleVideoTimeUpdate}
-      />
-
-      {/* Play/Pause indicator */}
-      {showPlayButton && (
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">
-          <div className="w-16 h-16 rounded-full bg-black/40 flex items-center justify-center backdrop-blur-sm animate-in fade-in zoom-in duration-200">
-            {isPlaying ? <Play className="w-8 h-8 text-white ml-1" /> : <Pause className="w-8 h-8 text-white" />}
-          </div>
-        </div>
-      )}
-
-      {/* Top Bar */}
-      <div className="absolute top-0 left-0 right-0 z-30 p-4 flex items-center justify-between bg-gradient-to-b from-black/60 to-transparent">
-        <Button variant="ghost" size="icon" className="h-9 w-9 text-white hover:bg-white/10" onClick={() => user ? navigate("/dashboard") : navigate("/")}>
-          <ArrowLeft className="w-5 h-5" />
-        </Button>
-        
-        <div className="flex items-center gap-2">
-          <span className="text-white text-sm font-semibold">Reels</span>
-          <span className="text-white/50 text-xs">·</span>
-          {/* <span className="text-white/70 text-xs">{currentIndex + 1}/{reels.length}</span> */}
-        </div>
-
-        <div className="flex items-center gap-1.5">
+      {/* Dedicated Top Header Bar — clear of video frame */}
+      <header className="shrink-0 h-14 px-3 sm:px-6 border-b border-white/10 bg-zinc-950/95 backdrop-blur-md flex items-center justify-between gap-2 z-30">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <Button
             variant="ghost"
             size="icon"
-            className="h-8 w-8 text-white hover:bg-white/20 rounded-full"
+            className="h-9 w-9 text-white hover:bg-white/10 shrink-0"
+            onClick={() => (user ? navigate("/dashboard") : navigate("/"))}
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </Button>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-primary/20 text-primary shrink-0">
+              <Video className="w-4 h-4" />
+            </span>
+            <span className="text-sm sm:text-base font-bold tracking-tight truncate">STEM Reels</span>
+            <span className="hidden sm:inline text-white/40 text-xs font-mono">
+              {/* {currentIndex + 1}/{reels.length} */}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 text-white hover:bg-white/15 rounded-full"
             onClick={() => setSearchDialogOpen(true)}
             title="Search reels by title, creator, or topic"
           >
@@ -773,20 +791,22 @@ const STEMReels = () => {
 
           <button
             onClick={() => { fetchLiveSessions(); setShowLivePanel(true); }}
-            className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-full transition-all ${
+            className={`flex items-center gap-1.5 text-xs font-semibold px-2.5 sm:px-3 py-1.5 rounded-full transition-all ${
               liveStreams.length > 0
-                ? "bg-red-600 hover:bg-red-700 text-white shadow-lg shadow-red-500/40 ring-2 ring-red-400/50"
-                : "bg-white/10 hover:bg-white/20 text-white/80"
+                ? "bg-red-600 hover:bg-red-700 text-white shadow-lg shadow-red-500/30"
+                : "bg-white/10 hover:bg-white/20 text-white/85"
             }`}
           >
             <span className={`w-2 h-2 rounded-full ${liveStreams.length > 0 ? "bg-white animate-ping" : "bg-red-400"}`} />
-            LIVE {liveStreams.length > 0 ? `(${liveStreams.length})` : ""}
+            <span className="hidden xs:inline">LIVE</span>
+            {liveStreams.length > 0 ? ` (${liveStreams.length})` : ""}
           </button>
+
           <Dialog open={liveDialogOpen} onOpenChange={setLiveDialogOpen}>
             <DialogTrigger asChild>
-              <Button size="sm" className="h-8 gap-1.5 bg-red-500/90 hover:bg-red-500 text-white text-xs border-0">
+              <Button size="sm" className="h-8 gap-1 bg-red-500/90 hover:bg-red-500 text-white text-xs border-0 px-2.5">
                 <Radio className="w-3.5 h-3.5" />
-                Live
+                <span className="hidden md:inline">Go Live</span>
               </Button>
             </DialogTrigger>
             <DialogContent className="bg-card border-border">
@@ -809,18 +829,54 @@ const STEMReels = () => {
               </div>
             </DialogContent>
           </Dialog>
-        </div>
-      </div>
 
-      {/* Prominent Live Streams Discovery Strip */}
+          {/* Creator Tools Positioned Cleanly in Header Toolbar */}
+          {user ? (
+            <div className="flex items-center gap-1.5 pl-1 border-l border-white/15">
+              <CameraRecorder onVideoRecorded={fetchReels} />
+              <Button
+                size="sm"
+                className="h-8 gap-1.5 text-xs bg-primary hover:bg-primary/90 text-primary-foreground px-2.5 sm:px-3"
+                onClick={() => setUploadDialogOpen(true)}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Upload Reel</span>
+                <span className="sm:hidden">Upload</span>
+              </Button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 pl-1 border-l border-white/15">
+              <Button
+                size="sm"
+                variant="secondary"
+                className="h-8 gap-1.5 text-xs px-2.5"
+                onClick={() => requireAuth("Please log in or register to record or upload STEM Reels.")}
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Record</span>
+              </Button>
+              <Button
+                size="sm"
+                className="h-8 gap-1.5 text-xs bg-primary hover:bg-primary/90 text-primary-foreground px-2.5 sm:px-3"
+                onClick={() => requireAuth("Please log in or register to upload STEM Reels.")}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Upload</span>
+              </Button>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Live Streams Discovery Strip (Separate Row — Zero Video Overlap) */}
       {liveStreams.length > 0 && (
-        <div className="absolute top-16 left-0 right-0 z-30 px-4 py-2 pointer-events-auto">
-          <div className="flex items-center gap-2.5 overflow-x-auto pb-1 scrollbar-none">
+        <div className="shrink-0 border-b border-white/10 bg-zinc-900/70 px-4 py-2">
+          <div className="max-w-6xl mx-auto flex items-center gap-2.5 overflow-x-auto scrollbar-none">
             {liveStreams.map(stream => (
               <button
                 key={stream.id}
                 onClick={() => navigate(`/live/${stream.room_id}`)}
-                className="flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-black/75 hover:bg-black/90 border border-red-500/60 backdrop-blur-md shadow-lg shadow-red-500/20 shrink-0 hover:scale-105 active:scale-95 transition-all text-left"
+                className="flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-black/75 hover:bg-black border border-red-500/60 shrink-0 transition-all text-left"
               >
                 <div className="relative">
                   <Avatar className="w-7 h-7 ring-2 ring-red-500">
@@ -849,138 +905,236 @@ const STEMReels = () => {
         </div>
       )}
 
-      {/* Bottom Info */}
-      <div className="absolute bottom-0 left-0 right-16 z-30 p-4 pb-6 bg-gradient-to-t from-black/80 via-black/40 to-transparent">
-        {/* Creator */}
-        <div className="flex items-center gap-2 mb-2">
-          <Avatar className="w-8 h-8 ring-2 ring-primary/50">
-            <AvatarFallback className="bg-primary/20 text-primary text-xs font-bold">
-              {(currentReel.profiles?.name || "U").slice(0, 2).toUpperCase()}
-            </AvatarFallback>
-          </Avatar>
-          <button
-            onClick={() => navigate(`/profile/${currentReel.user_id}`)}
-            className="text-white text-sm font-semibold hover:underline"
+      {/* Preview Mode Banner */}
+      {!user && isPreviewAvailable && (
+        <div className="shrink-0 bg-blue-950/70 border-b border-blue-500/30 px-4 py-1.5 text-center text-xs text-blue-200">
+          Preview Mode — Watch up to {ANON_VIEW_LIMIT} reels freely. Sign in to upload, edit, comment, or save.
+        </div>
+      )}
+
+      {/* Main Studio Stage */}
+      <main className="flex-1 min-h-0 relative flex items-center justify-center sm:px-6 sm:py-4 gap-5">
+        {/* Desktop Left Navigation Rail */}
+        <div className="hidden md:flex flex-col items-center gap-2">
+          <Button
+            variant="outline"
+            size="icon"
+            disabled={currentIndex <= 0}
+            onClick={() => handleScroll("up")}
+            className="h-11 w-11 rounded-full bg-white/5 border-white/15 text-white hover:bg-white/15 disabled:opacity-25"
+            title="Previous Reel (Up Arrow)"
           >
-            @{currentReel.profiles?.name || "Unknown"}
-          </button>
-          <span className="text-white/40 text-xs">{timeAgo(currentReel.created_at)}</span>
+            <ChevronUp className="w-5 h-5" />
+          </Button>
+          <span className="text-[11px] font-mono text-white/50">
+            {/* {currentIndex + 1}/{reels.length} */}
+          </span>
+          <Button
+            variant="outline"
+            size="icon"
+            disabled={currentIndex >= reels.length - 1}
+            onClick={() => handleScroll("down")}
+            className="h-11 w-11 rounded-full bg-white/5 border-white/15 text-white hover:bg-white/15 disabled:opacity-25"
+            title="Next Reel (Down Arrow)"
+          >
+            <ChevronDown className="w-5 h-5" />
+          </Button>
         </div>
 
-        {/* Title & Description */}
-        {currentReel.title && <p className="text-white font-semibold text-sm mb-1">{currentReel.title}</p>}
-        {currentReel.description && <p className="text-white/70 text-xs leading-relaxed line-clamp-2">{currentReel.description}</p>}
+        {/* Framed Portrait Video Stage */}
+        <div className="relative h-full w-full sm:w-auto sm:aspect-[9/16] sm:max-h-[82vh] sm:rounded-2xl overflow-hidden bg-black sm:ring-1 sm:ring-white/15 shadow-2xl flex items-center justify-center">
+          <video
+            ref={videoRef}
+            src={currentReel.video_url}
+            className="w-full h-full object-contain cursor-pointer"
+            loop
+            playsInline
+            autoPlay
+            onClick={togglePlay}
+            onTimeUpdate={handleVideoTimeUpdate}
+          />
 
-        {/* Views */}
-        <div className="flex items-center gap-1 mt-2">
-          <Eye className="w-3 h-3 text-white/40" />
-          <span className="text-white/40 text-[11px]">{formatCount(currentReel.views_count)} views</span>
-        </div>
-      </div>
-
-      {/* Right Side Actions */}
-      <div className="absolute right-3 bottom-20 z-30 flex flex-col items-center gap-5">
-        {/* Like */}
-        <button onClick={handleLike} className="flex flex-col items-center group">
-          <div className={`w-11 h-11 rounded-full flex items-center justify-center transition-all ${isLiked ? 'bg-red-500/20' : 'bg-white/10 backdrop-blur-sm'}`}>
-            <Heart className={`w-6 h-6 transition-all ${isLiked ? "fill-red-500 text-red-500 scale-110" : "text-white group-hover:scale-110"}`} />
-          </div>
-          <span className="text-white text-[11px] mt-1 font-medium">{formatCount(currentReel.likes_count)}</span>
-        </button>
-
-        {/* Comment */}
-        <button
-          onClick={() => {
-            if (!user) { requireAuth("Please log in or register to comment on STEM Reels."); return; }
-            setSelectedReelId(currentReel.id); setShowComments(true);
-          }}
-          className="flex flex-col items-center group"
-        >
-          <div className="w-11 h-11 rounded-full bg-white/10 backdrop-blur-sm flex items-center justify-center group-hover:bg-white/20 transition-all">
-            <MessageCircle className="w-6 h-6 text-white" />
-          </div>
-          <span className="text-white text-[11px] mt-1 font-medium">{formatCount(currentReel.comments_count)}</span>
-        </button>
-
-        {/* Share */}
-        <button onClick={handleShare} className="flex flex-col items-center group">
-          <div className="w-11 h-11 rounded-full bg-white/10 backdrop-blur-sm flex items-center justify-center group-hover:bg-white/20 transition-all">
-            <Share2 className="w-5 h-5 text-white" />
-          </div>
-          <span className="text-white text-[11px] mt-1 font-medium">{formatCount(currentReel.shares_count)}</span>
-        </button>
-
-        {/* Save */}
-        <button onClick={() => { if (!user) { requireAuth("Please log in or register to save STEM Reels."); return; } handleDownload(); }} className="flex flex-col items-center group">
-          <div className="w-11 h-11 rounded-full bg-white/10 backdrop-blur-sm flex items-center justify-center group-hover:bg-white/20 transition-all">
-            <Bookmark className="w-5 h-5 text-white" />
-          </div>
-          <span className="text-white text-[11px] mt-1 font-medium">Save</span>
-        </button>
-
-        {/* Mute */}
-        <button onClick={() => setIsMuted(!isMuted)} className="flex flex-col items-center">
-          <div className="w-9 h-9 rounded-full bg-white/10 backdrop-blur-sm flex items-center justify-center">
-            {isMuted ? <VolumeX className="w-4 h-4 text-white/60" /> : <Volume2 className="w-4 h-4 text-white/60" />}
-          </div>
-        </button>
-      </div>
-
-      {/* Navigation indicators */}
-      {currentIndex > 0 && (
-        <button onClick={() => handleScroll('up')} className="absolute top-20 left-1/2 -translate-x-1/2 z-20 text-white/30 hover:text-white/60 transition-colors">
-          <ChevronUp className="w-6 h-6" />
-        </button>
-      )}
-      {currentIndex < reels.length - 1 && (
-        <button onClick={() => handleScroll('down')} className="absolute bottom-2 left-1/2 -translate-x-1/2 z-20 text-white/30 hover:text-white/60 transition-colors animate-bounce">
-          <ChevronDown className="w-6 h-6" />
-        </button>
-      )}
-
-      {/* Progress dots */}
-      <div className="absolute right-1 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1">
-        {reels.slice(Math.max(0, currentIndex - 3), currentIndex + 4).map((_, i) => {
-          const actualIndex = Math.max(0, currentIndex - 3) + i;
-          return (
-            <div key={actualIndex} className={`w-1 rounded-full transition-all duration-300 ${actualIndex === currentIndex ? 'h-4 bg-primary' : 'h-1.5 bg-white/20'}`} />
-          );
-        })}
-      </div>
-
-      {/* Create FAB */}
-      <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-30">
-        <div className="relative">
-          {showCreateMenu && (
-            <div className="absolute bottom-14 left-1/2 -translate-x-1/2 flex flex-col gap-2 items-center animate-in fade-in slide-in-from-bottom-2 duration-200">
-              <CameraRecorder onVideoRecorded={() => { fetchReels(); setShowCreateMenu(false); }} />
-              <Button size="sm" variant="secondary" className="gap-1.5 text-xs shadow-lg" onClick={() => { setUploadDialogOpen(true); setShowCreateMenu(false); }}>
-                <Upload className="w-3.5 h-3.5" /> Upload
-              </Button>
+          {/* Center Play/Pause Flash Indicator */}
+          {showPlayButton && (
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">
+              <div className="w-16 h-16 rounded-full bg-black/50 flex items-center justify-center backdrop-blur-sm animate-in fade-in zoom-in duration-200">
+                {isPlaying ? <Play className="w-8 h-8 text-white ml-1" /> : <Pause className="w-8 h-8 text-white" />}
+              </div>
             </div>
           )}
+
+          {/* Subtle Bottom Scrim & Metadata Layer */}
+          <div className="absolute bottom-0 left-0 right-14 sm:right-0 z-20 p-4 pb-5 bg-gradient-to-t from-black/90 via-black/55 to-transparent">
+            <div className="flex items-center gap-2 mb-2">
+              <Avatar className="w-8 h-8 ring-2 ring-primary/60">
+                <AvatarFallback className="bg-primary/25 text-primary text-xs font-bold">
+                  {(currentReel.profiles?.name || "U").slice(0, 2).toUpperCase()}
+                </AvatarFallback>
+              </Avatar>
+              <button
+                onClick={() => navigate(`/profile/${currentReel.user_id}`)}
+                className="text-white text-sm font-semibold hover:underline"
+              >
+                @{currentReel.profiles?.name || "Unknown"}
+              </button>
+              <span className="text-white/50 text-xs">· {timeAgo(currentReel.created_at)}</span>
+            </div>
+
+            {currentReel.title && (
+              <h2 className="text-white font-bold text-sm sm:text-base leading-snug mb-1">
+                {currentReel.title}
+              </h2>
+            )}
+            {currentReel.description && (
+              <p className="text-white/80 text-xs leading-relaxed line-clamp-2">
+                {currentReel.description}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5">
+              <div className="flex items-center gap-1.5 text-white/60 text-[11px]">
+                <Eye className="w-3.5 h-3.5" />
+                <span>{formatCount(currentReel.views_count)} views</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate(`/reels/${currentReel.id}/details`)}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-sm text-white text-[11px] font-semibold transition-colors"
+              >
+                <BookOpen className="w-3 h-3" />
+                Full Explanation &amp; Notes
+              </button>
+            </div>
+          </div>
+
+          {/* Video Progress Bar */}
+          <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/15 z-30">
+            <div
+              className="h-full bg-primary transition-all duration-150"
+              style={{ width: `${videoProgressPct}%` }}
+            />
+          </div>
+
+          {/* Mobile Inside-Right Action Rail (Hidden on sm:+ where dock moves neatly outside video!) */}
+          <div className="sm:hidden absolute right-2.5 bottom-24 z-20 flex flex-col items-center gap-4">
+            <button onClick={handleLike} className="flex flex-col items-center">
+              <div className={`w-10 h-10 rounded-full flex items-center justify-center backdrop-blur-sm ${isLiked ? "bg-red-500/25" : "bg-black/45"}`}>
+                <Heart className={`w-5 h-5 ${isLiked ? "fill-red-500 text-red-500" : "text-white"}`} />
+              </div>
+              <span className="text-white text-[10px] mt-1 font-medium">{formatCount(currentReel.likes_count)}</span>
+            </button>
+            <button
+              onClick={() => {
+                if (!user) { requireAuth("Please log in or register to comment on STEM Reels."); return; }
+                setSelectedReelId(currentReel.id); setShowComments(true);
+              }}
+              className="flex flex-col items-center"
+            >
+              <div className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center">
+                <MessageCircle className="w-5 h-5 text-white" />
+              </div>
+              <span className="text-white text-[10px] mt-1 font-medium">{formatCount(currentReel.comments_count)}</span>
+            </button>
+            <button onClick={() => navigate(`/reels/${currentReel.id}/details`)} className="flex flex-col items-center">
+              <div className="w-10 h-10 rounded-full bg-primary/80 backdrop-blur-sm flex items-center justify-center">
+                <BookOpen className="w-5 h-5 text-white" />
+              </div>
+              <span className="text-white text-[10px] mt-1 font-medium">Notes</span>
+            </button>
+            <button onClick={handleShare} className="flex flex-col items-center">
+              <div className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center">
+                <Share2 className="w-4 h-4 text-white" />
+              </div>
+              <span className="text-white text-[10px] mt-1 font-medium">{formatCount(currentReel.shares_count)}</span>
+            </button>
+            <button onClick={() => { if (!user) { requireAuth("Please log in or register to save STEM Reels."); return; } handleDownload(); }} className="flex flex-col items-center">
+              <div className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center">
+                <Bookmark className="w-4 h-4 text-white" />
+              </div>
+            </button>
+            <button onClick={() => setIsMuted(!isMuted)} className="flex flex-col items-center">
+              <div className="w-9 h-9 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center">
+                {isMuted ? <VolumeX className="w-4 h-4 text-white/80" /> : <Volume2 className="w-4 h-4 text-white" />}
+              </div>
+            </button>
+          </div>
+        </div>
+
+        {/* Desktop / Tablet Dedicated Action Dock Outside Video Frame (Zero Cover!) */}
+        <div className="hidden sm:flex flex-col items-center gap-4">
+          <button onClick={handleLike} className="flex flex-col items-center group">
+            <div className={`w-11 h-11 rounded-full flex items-center justify-center transition-all border border-white/10 ${isLiked ? "bg-red-500/20" : "bg-white/10 hover:bg-white/20"}`}>
+              <Heart className={`w-5 h-5 transition-all ${isLiked ? "fill-red-500 text-red-500 scale-110" : "text-white group-hover:scale-110"}`} />
+            </div>
+            <span className="text-white/85 text-[11px] mt-1 font-medium">{formatCount(currentReel.likes_count)}</span>
+          </button>
+
           <button
             onClick={() => {
-              if (!user) {
-                requireAuth("Please log in or register to upload or record STEM Reels.");
-                return;
-              }
-              setShowCreateMenu(!showCreateMenu);
+              if (!user) { requireAuth("Please log in or register to comment on STEM Reels."); return; }
+              setSelectedReelId(currentReel.id); setShowComments(true);
             }}
-            className="w-12 h-12 rounded-full bg-primary shadow-lg shadow-primary/30 flex items-center justify-center hover:scale-105 active:scale-95 transition-all"
+            className="flex flex-col items-center group"
           >
-            <Plus className={`w-6 h-6 text-primary-foreground transition-transform duration-200 ${showCreateMenu ? 'rotate-45' : ''}`} />
+            <div className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 flex items-center justify-center transition-all">
+              <MessageCircle className="w-5 h-5 text-white" />
+            </div>
+            <span className="text-white/85 text-[11px] mt-1 font-medium">{formatCount(currentReel.comments_count)}</span>
           </button>
-        </div>
-      </div>
 
-      {/* Upload Dialog */}
+          <button
+            onClick={() => navigate(`/reels/${currentReel.id}/details`)}
+            className="flex flex-col items-center group"
+            title="Open Full Video Detail & Study Notes"
+          >
+            <div className="w-11 h-11 rounded-full bg-primary/25 hover:bg-primary/40 border border-primary/50 flex items-center justify-center transition-all">
+              <BookOpen className="w-5 h-5 text-primary" />
+            </div>
+            <span className="text-primary text-[11px] mt-1 font-semibold">Details</span>
+          </button>
+
+          <button onClick={handleShare} className="flex flex-col items-center group">
+            <div className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 flex items-center justify-center transition-all">
+              <Share2 className="w-5 h-5 text-white" />
+            </div>
+            <span className="text-white/85 text-[11px] mt-1 font-medium">{formatCount(currentReel.shares_count)}</span>
+          </button>
+
+          <button onClick={() => { if (!user) { requireAuth("Please log in or register to save STEM Reels."); return; } handleDownload(); }} className="flex flex-col items-center group">
+            <div className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 flex items-center justify-center transition-all">
+              <Bookmark className="w-5 h-5 text-white" />
+            </div>
+            <span className="text-white/85 text-[11px] mt-1 font-medium">Save</span>
+          </button>
+
+          <button onClick={() => setIsMuted(!isMuted)} className="flex flex-col items-center">
+            <div className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 border border-white/10 flex items-center justify-center">
+              {isMuted ? <VolumeX className="w-4 h-4 text-white/70" /> : <Volume2 className="w-4 h-4 text-white" />}
+            </div>
+            <span className="text-white/60 text-[10px] mt-1">{isMuted ? "Muted" : "Sound"}</span>
+          </button>
+
+          {/* Feed Progress Dots */}
+          <div className="flex flex-col gap-1 pt-2">
+            {reels.slice(Math.max(0, currentIndex - 3), currentIndex + 4).map((_, i) => {
+              const actualIndex = Math.max(0, currentIndex - 3) + i;
+              return (
+                <div key={actualIndex} className={`w-1.5 rounded-full transition-all duration-300 ${actualIndex === currentIndex ? "h-5 bg-primary" : "h-1.5 bg-white/25"}`} />
+              );
+            })}
+          </div>
+        </div>
+      </main>
+
+      {/* Upload Dialog — With Studio Editor Option Before Publishing */}
       <Dialog open={uploadDialogOpen} onOpenChange={setUploadDialogOpen}>
-        <DialogContent className="bg-card border-border max-w-md">
+        <DialogContent className="bg-card border-border max-w-md text-foreground">
           <DialogHeader>
-            <DialogTitle>Upload STEM Reel</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <Upload className="w-4 h-4 text-primary" /> Upload &amp; Edit STEM Reel
+            </DialogTitle>
             <DialogDescription>
-              Direct high-fidelity upload. Up to 72MB (Android), 287.6MB (iOS), or 500MB (Web). Video length up to 60 minutes.
+              Select your video, add a title &amp; full explanation, and open Studio Editor to trim, rotate, filter, caption, or mix music before publishing.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
@@ -991,11 +1145,11 @@ const STEMReels = () => {
               className="bg-secondary border-border/50"
             />
             <Textarea
-              placeholder="Description & hashtags (optional)"
+              placeholder="Full video explanation, formulas, study notes & hashtags..."
               value={uploadData.description}
               onChange={e => setUploadData(p => ({ ...p, description: e.target.value }))}
               className="bg-secondary border-border/50"
-              rows={3}
+              rows={4}
             />
             <div
               className="border-2 border-dashed border-border/50 rounded-xl p-6 text-center cursor-pointer hover:border-primary/40 transition-colors bg-secondary/20"
@@ -1007,8 +1161,8 @@ const STEMReels = () => {
               </p>
               <p className="text-xs text-muted-foreground mt-1">
                 {uploadData.videoFile
-                  ? `${(uploadData.videoFile.size / (1024 * 1024)).toFixed(1)} MB • Direct high-quality upload`
-                  : "Supports MP4, WebM, MOV up to 500MB (Max 60 mins)"}
+                  ? `${(uploadData.videoFile.size / (1024 * 1024)).toFixed(1)} MB ready`
+                  : "Supports MP4, WebM, MOV up to 500MB"}
               </p>
               <input
                 id="video-upload-main"
@@ -1019,42 +1173,63 @@ const STEMReels = () => {
               />
             </div>
 
-            {/* Upload Progress */}
             {isUploading && (
-              <div className="p-3 rounded-lg bg-secondary/60 border border-primary/20 space-y-1.5 animate-in fade-in duration-200">
+              <div className="p-3 rounded-lg bg-secondary/60 border border-primary/20 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-foreground">
                   <span className="flex items-center gap-1.5">
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
-                    Uploading direct to STEM Reels cloud...
+                    Uploading STEM Reel...
                   </span>
                   <span className="font-semibold text-primary">{uploadProgress}%</span>
                 </div>
                 <div className="w-full h-1.5 bg-secondary rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-primary transition-all duration-300"
-                    style={{ width: `${uploadProgress || 25}%` }}
-                  />
+                  <div className="h-full bg-primary transition-all duration-300" style={{ width: `${uploadProgress || 25}%` }} />
                 </div>
               </div>
             )}
 
-            <Button
-              onClick={handleUpload}
-              disabled={isUploading || !uploadData.videoFile}
-              className="w-full bg-primary hover:bg-primary/90"
-            >
-              {isUploading ? (
-                <>
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  Uploading Reel...
-                </>
-              ) : (
-                "Upload Reel"
-              )}
-            </Button>
+            <div className="space-y-2 pt-1">
+              <Button
+                type="button"
+                onClick={handleOpenUploadEditor}
+                disabled={isUploading || !uploadData.videoFile}
+                className="w-full bg-primary hover:bg-primary/90 gap-2"
+              >
+                <Sparkles className="w-4 h-4" />
+                Edit &amp; Adjust Video in Studio Before Publishing
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleUpload}
+                disabled={isUploading || !uploadData.videoFile}
+                className="w-full text-xs"
+              >
+                {isUploading ? "Uploading..." : "Publish Directly Without Editing"}
+              </Button>
+            </div>
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Studio Video Editor for Uploaded Files */}
+      {uploadEditorFile && (
+        <VideoEditor
+          videoBlob={uploadEditorFile}
+          initialTitle={uploadData.title}
+          initialDescription={uploadData.description}
+          sourceLabel={uploadEditorFile.name}
+          onSave={() => {
+            setUploadEditorFile(null);
+            setUploadData({ title: "", description: "", videoFile: null });
+            fetchReels();
+          }}
+          onClose={() => {
+            setUploadEditorFile(null);
+            setUploadDialogOpen(true);
+          }}
+        />
+      )}
 
       {/* Live Streams Panel */}
       <Sheet open={showLivePanel} onOpenChange={setShowLivePanel}>

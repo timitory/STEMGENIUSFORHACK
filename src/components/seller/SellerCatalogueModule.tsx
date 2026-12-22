@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import * as XLSX from "xlsx";
 import {
   Plus, Search, Edit2, Copy, Archive, Trash2, Upload, Download, Package,
-  Boxes, FolderKanban, AlertTriangle, CheckCircle2, Clock, XCircle, Loader2, Eye
+  Boxes, FolderKanban, AlertTriangle, CheckCircle2, Clock, XCircle, Loader2, Eye, Share2
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -1173,7 +1173,19 @@ export function SellerCatalogueModule({
               <div className="flex items-center gap-1 shrink-0">
                 <Button size="icon" variant="ghost" title="Edit" onClick={() => loadProductIntoEditor(p)}><Edit2 className="w-4 h-4" /></Button>
                 <Button size="icon" variant="ghost" title="Duplicate" onClick={() => handleDuplicate(p)}><Copy className="w-4 h-4" /></Button>
-                <Button size="icon" variant="ghost" title="View Product" onClick={() => window.open(`/marketplace/book/${p.id}`, "_blank")}><Eye className="w-4 h-4" /></Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  title="Copy Shareable Product Link"
+                  onClick={async () => {
+                    const shareUrl = `${window.location.origin}/marketplace/product/${p.id}`;
+                    await navigator.clipboard.writeText(shareUrl);
+                    toast.success("Product link copied to clipboard!");
+                  }}
+                >
+                  <Share2 className="w-4 h-4" />
+                </Button>
+                <Button size="icon" variant="ghost" title="View Product" onClick={() => window.open(`/marketplace/product/${p.id}`, "_blank")}><Eye className="w-4 h-4" /></Button>
                 <Button
                   size="icon"
                   variant="ghost"
