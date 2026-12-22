@@ -20,11 +20,11 @@ async function dispatchTransactionalEmail(params: {
   const smtpPort = Number(Deno.env.get("SMTP_PORT") || 465);
   const smtpUser = Deno.env.get("SMTP_USER") || "";
   const smtpPass = Deno.env.get("SMTP_PASS") || "";
-  const appOrigin = Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.netlify.app";
+  const appOrigin = (Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.tech").replace(/\/+$/, "");
 
   const fullActionUrl = params.actionUrl?.startsWith("http")
     ? params.actionUrl
-    : `${appOrigin}${params.actionUrl || "/seller/dashboard"}`;
+    : `${appOrigin}${(params.actionUrl || "/seller/dashboard").startsWith("/") ? params.actionUrl || "/seller/dashboard" : `/${params.actionUrl}`}`;
 
   const html = `
     <div style="font-family:Inter,Arial,sans-serif;max-width:580px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
@@ -102,10 +102,12 @@ serve(async (req) => {
     }
 
     const body = await req.json().catch(() => ({}));
-    const { action = "send", userId, toEmail, title, message, type = "system", actionUrl = "/seller/dashboard", data = {} } = body;
+    const { action = "send", userId, toEmail, toPhone, title, message, type = "system", actionUrl = "/seller/dashboard", data = {} } = body;
 
     const resendConfigured = Boolean(Deno.env.get("RESEND_API_KEY"));
     const smtpConfigured = Boolean(Deno.env.get("SMTP_HOST") && Deno.env.get("SMTP_USER") && Deno.env.get("SMTP_PASS"));
+    const metaWhatsappConfigured = Boolean(Deno.env.get("WHATSAPP_ACCESS_TOKEN") && Deno.env.get("WHATSAPP_PHONE_NUMBER_ID"));
+    const twilioWhatsappConfigured = Boolean(Deno.env.get("TWILIO_ACCOUNT_SID") && Deno.env.get("TWILIO_AUTH_TOKEN") && Deno.env.get("TWILIO_WHATSAPP_FROM"));
 
     if (action === "status") {
       return new Response(
@@ -113,7 +115,112 @@ serve(async (req) => {
           email_provider_active: resendConfigured || smtpConfigured,
           provider: resendConfigured ? "resend" : smtpConfigured ? "smtp" : "none",
           from_address: Deno.env.get("MARKETPLACE_FROM_EMAIL") || "STEM Genius <noreply@stemgenius.tech>",
+          whatsapp_provider_active: metaWhatsappConfigured || twilioWhatsappConfigured,
+          whatsapp_provider: metaWhatsappConfigured ? "meta_cloud_api" : twilioWhatsappConfigured ? "twilio_whatsapp" : "none",
+          app_origin: (Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.tech").replace(/\/+$/, ""),
         }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 }
+      );
+    }
+
+    if (action === "test_whatsapp") {
+      const { data: adminRole } = await serviceClient
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", caller.id)
+        .eq("role", "admin")
+        .maybeSingle();
+      if (!adminRole) {
+        return new Response(JSON.stringify({ error: "Admin role required" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+          status: 403,
+        });
+      }
+      const digits = String(toPhone || "").replace(/[^\d]/g, "");
+      const normalized = digits.startsWith("00")
+        ? digits.slice(2)
+        : digits.startsWith("0") && digits.length === 11
+          ? `234${digits.slice(1)}`
+          : digits.length === 10 && /^[789]/.test(digits)
+            ? `234${digits}`
+            : digits;
+
+      if (!normalized || normalized.length < 10) {
+        return new Response(JSON.stringify({ error: "Valid recipient phone number required (e.g. 2348012345678)" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+          status: 400,
+        });
+      }
+
+      const metaToken = Deno.env.get("WHATSAPP_ACCESS_TOKEN") || "";
+      const metaPhoneId = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || "";
+      const twilioSid = Deno.env.get("TWILIO_ACCOUNT_SID") || "";
+      const twilioToken = Deno.env.get("TWILIO_AUTH_TOKEN") || "";
+      const twilioFrom = Deno.env.get("TWILIO_WHATSAPP_FROM") || "";
+
+      if (metaToken && metaPhoneId) {
+        const apiVer = Deno.env.get("WHATSAPP_API_VERSION") || "v20.0";
+        const templateName = Deno.env.get("WHATSAPP_TEMPLATE_NAME") || "";
+        const templateLang = Deno.env.get("WHATSAPP_TEMPLATE_LANG") || "en_US";
+        const payload = templateName
+          ? {
+              messaging_product: "whatsapp",
+              recipient_type: "individual",
+              to: normalized,
+              type: "template",
+              template: { name: templateName, language: { code: templateLang } },
+            }
+          : {
+              messaging_product: "whatsapp",
+              recipient_type: "individual",
+              to: normalized,
+              type: "text",
+              text: { preview_url: false, body: "STEM Genius WhatsApp Order Alert diagnostic test succeeded." },
+            };
+
+        const r = await fetch(`https://graph.facebook.com/${apiVer}/${metaPhoneId}/messages`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${metaToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const respText = await r.text();
+        return new Response(
+          JSON.stringify({
+            sent: r.ok,
+            provider: "meta_cloud_api",
+            http_status: r.status,
+            details: respText,
+          }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 }
+        );
+      }
+
+      if (twilioSid && twilioToken && twilioFrom) {
+        const normalizedFrom = twilioFrom.startsWith("whatsapp:") ? twilioFrom : `whatsapp:${twilioFrom}`;
+        const form = new URLSearchParams({
+          From: normalizedFrom,
+          To: `whatsapp:+${normalized}`,
+          Body: "STEM Genius WhatsApp Order Alert diagnostic test succeeded.",
+        });
+        const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${twilioSid}/Messages.json`, {
+          method: "POST",
+          headers: { Authorization: "Basic " + btoa(`${twilioSid}:${twilioToken}`), "Content-Type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+        });
+        const respText = await r.text();
+        return new Response(
+          JSON.stringify({
+            sent: r.ok,
+            provider: "twilio_whatsapp",
+            http_status: r.status,
+            details: respText,
+          }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({ sent: false, provider: "none", error: "WhatsApp API secrets not configured in Supabase Edge Secrets." }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 }
       );
     }

@@ -11,6 +11,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { fetchMySellerWorkspace, upsertSellerProfileDraft } from "@/lib/marketplaceService";
 
+const getAppOrigin = () => {
+  if (typeof window !== "undefined") {
+    const { hostname, origin } = window.location;
+    if (hostname === "localhost" || hostname === "127.0.0.1") {
+      return origin;
+    }
+  }
+  return "https://stemgenius.tech";
+};
+
 export default function SellerAuth() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -24,6 +34,8 @@ export default function SellerAuth() {
 
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
+  const [unconfirmedEmail, setUnconfirmedEmail] = useState("");
+  const [resending, setResending] = useState(false);
 
   const [firstName, setFirstName] = useState("");
   const [middleName, setMiddleName] = useState("");
@@ -72,12 +84,25 @@ export default function SellerAuth() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
+    setUnconfirmedEmail("");
     try {
+      const cleanEmail = loginEmail.trim().toLowerCase();
       const { error } = await supabase.auth.signInWithPassword({
-        email: loginEmail.trim(),
+        email: cleanEmail,
         password: loginPassword,
       });
-      if (error) throw error;
+      if (error) {
+        if (error.message.toLowerCase().includes("email not confirmed")) {
+          setUnconfirmedEmail(cleanEmail);
+          toast.error("Please confirm your email first, or click Resend Confirmation below.");
+          return;
+        }
+        if (error.message.toLowerCase().includes("invalid login credentials")) {
+          toast.error("Invalid credentials. If you signed up with Google, sign in on /auth with Google or reset your password.");
+          return;
+        }
+        throw error;
+      }
       toast.success("Signed in to Seller Centre");
       await routeAfterAuth();
     } catch (err: any) {
@@ -87,9 +112,29 @@ export default function SellerAuth() {
     }
   };
 
+  const handleResendSellerConfirmation = async (targetEmail: string) => {
+    const clean = targetEmail.trim().toLowerCase();
+    if (!clean) return;
+    setResending(true);
+    try {
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email: clean,
+        options: { emailRedirectTo: `${getAppOrigin()}/seller/onboarding` },
+      });
+      if (error) throw error;
+      toast.success(`Confirmation link sent to ${clean}.`);
+    } catch (err: any) {
+      toast.error(err.message || "Could not resend confirmation email");
+    } finally {
+      setResending(false);
+    }
+  };
+
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firstName.trim() || !lastName.trim() || !email.trim() || !phone.trim() || password.length < 6) {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!firstName.trim() || !lastName.trim() || !cleanEmail || !phone.trim() || password.length < 6) {
       toast.error("Please fill all required fields (password minimum 6 characters).");
       return;
     }
@@ -97,10 +142,10 @@ export default function SellerAuth() {
     try {
       const fullName = [firstName.trim(), middleName.trim(), lastName.trim()].filter(Boolean).join(" ");
       const { data, error } = await supabase.auth.signUp({
-        email: email.trim(),
+        email: cleanEmail,
         password,
         options: {
-          emailRedirectTo: `${window.location.origin}/seller/onboarding`,
+          emailRedirectTo: `${getAppOrigin()}/seller/onboarding`,
           data: {
             full_name: fullName,
             name: fullName,
@@ -110,12 +155,21 @@ export default function SellerAuth() {
       });
       if (error) throw error;
 
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        toast.error(
+          "An account with this email already exists on STEM Genius. Please sign in (or reset your password / use Google on /auth) to continue to Seller Onboarding."
+        );
+        setActiveTab("login");
+        setLoginEmail(cleanEmail);
+        return;
+      }
+
       if (data.session && data.user) {
         await upsertSellerProfileDraft({
           first_name: firstName.trim(),
           middle_name: middleName.trim() || null,
           last_name: lastName.trim(),
-          email: email.trim(),
+          email: cleanEmail,
           phone: phone.trim(),
           onboarding_step: 2,
         });
@@ -124,7 +178,8 @@ export default function SellerAuth() {
       } else {
         toast.success("Confirmation email sent! Verify your email, then sign in to finish onboarding.");
         setActiveTab("login");
-        setLoginEmail(email.trim());
+        setLoginEmail(cleanEmail);
+        setUnconfirmedEmail(cleanEmail);
       }
     } catch (err: any) {
       toast.error(err.message || "Could not register seller account");
@@ -289,6 +344,21 @@ export default function SellerAuth() {
                       {isSubmitting ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
                       Sign In to Seller Centre
                     </Button>
+                    {unconfirmedEmail && (
+                      <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs space-y-2">
+                        <p>Pending email verification for <strong>{unconfirmedEmail}</strong>.</p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="w-full"
+                          disabled={resending}
+                          onClick={() => handleResendSellerConfirmation(unconfirmedEmail)}
+                        >
+                          {resending ? "Sending..." : "Resend Confirmation Email"}
+                        </Button>
+                      </div>
+                    )}
                     <p className="text-xs text-center text-muted-foreground">
                       <Link to="/reset-password" className="text-primary hover:underline">
                         Forgot password?

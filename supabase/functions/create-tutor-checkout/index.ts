@@ -107,7 +107,7 @@ serve(async (req) => {
       (booking.tutor_profiles as any)?.profiles?.name || "Your Tutor";
     const sessionLabel = `${booking.duration_minutes}-min ${booking.subject} session with ${tutorName}`;
 
-    const origin = req.headers.get("origin") || "https://stemgenius.netlify.app";
+    const origin = (req.headers.get("origin") || Deno.env.get("PUBLIC_APP_URL") || "https://stemgenius.tech").replace(/\/+$/, "");
 
     const session = await stripe.checkout.sessions.create({
       customer: customerId,

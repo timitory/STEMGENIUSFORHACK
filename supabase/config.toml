@@ -2,8 +2,8 @@ project_id = "uhqdqwqdwrttnpfhviba"
 
 [auth]
 enabled = true
-site_url = "https://uhqdqwqdwrttnpfhviba.supabase.co"
-additional_redirect_urls = ["https://uhqdqwqdwrttnpfhviba.supabase.co"]
+site_url = "https://stemgenius.tech"
+additional_redirect_urls = ["https://stemgenius.tech", "https://stemgenius.tech/**", "http://localhost:8080/**"]
 jwt_expiry = 3600
 enable_signup = true
 
