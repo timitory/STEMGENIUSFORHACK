@@ -160,12 +160,15 @@ export function ArenaSessionWizard({
   const [publishToMockBank, setPublishToMockBank] = useState<boolean>(false);
   const [qTitle, setQTitle] = useState("");
   const [qPrompt, setQPrompt] = useState("");
-  const [qFormat, setQFormat] = useState<"mcq" | "short_answer" | "image_id" | "anatomy_3d_pin">("mcq");
+  const [qFormat, setQFormat] = useState<"mcq" | "multiple_response" | "short_answer" | "image_id" | "numerical" | "anatomy_3d_pin">("mcq");
   const [qOpt0, setQOpt0] = useState("");
   const [qOpt1, setQOpt1] = useState("");
   const [qOpt2, setQOpt2] = useState("");
   const [qOpt3, setQOpt3] = useState("");
   const [qCorrectIdx, setQCorrectIdx] = useState(0);
+  const [qMultiCorrectIndices, setQMultiCorrectIndices] = useState<number[]>([0, 1]);
+  const [qNumericTarget, setQNumericTarget] = useState("");
+  const [qNumericTol, setQNumericTol] = useState("0.5");
   const [qAnswerText, setQAnswerText] = useState("");
   const [qExplanation, setQExplanation] = useState("");
   const [qDuration, setQDuration] = useState(45);
@@ -381,10 +384,26 @@ export function ArenaSessionWizard({
     }
     setCreatingQ(true);
     try {
-      const options =
-        qFormat === "mcq" || qFormat === "image_id"
-          ? [qOpt0, qOpt1, qOpt2, qOpt3].map((s) => s.trim()).filter(Boolean)
-          : [];
+      const hasOptionInputs =
+        qFormat === "mcq" || qFormat === "multiple_response" || qFormat === "image_id";
+      const options = hasOptionInputs
+        ? [qOpt0, qOpt1, qOpt2, qOpt3].map((s) => s.trim()).filter(Boolean)
+        : [];
+      if (qFormat === "mcq" && options.length < 2) {
+        toast.error("Provide at least 2 answer options for an MCQ question.");
+        setCreatingQ(false);
+        return;
+      }
+      if (qFormat === "multiple_response" && (options.length < 2 || qMultiCorrectIndices.length === 0)) {
+        toast.error("Provide at least 2 options and mark at least 1 correct answer for Multiple Response.");
+        setCreatingQ(false);
+        return;
+      }
+      if (qFormat === "numerical" && !qNumericTarget.trim()) {
+        toast.error("Provide the expected numerical value.");
+        setCreatingQ(false);
+        return;
+      }
       const activePin = imagePins.find((p) => p.id === activeDraftPinId) || imagePins[0] || null;
       const serializedPins = imagePins.map((p) => ({
         id: p.id,
@@ -401,6 +420,38 @@ export function ArenaSessionWizard({
           : selected3dModelKey && qFormat === "anatomy_3d_pin"
           ? "anatomy_3d_pin"
           : qFormat;
+      const computedCorrectAnswer =
+        effectiveFormat === "multiple_response"
+          ? {
+              selectedIndices: qMultiCorrectIndices
+                .filter((idx) => idx < options.length)
+                .map((idx) => String(idx)),
+              text: qMultiCorrectIndices
+                .filter((idx) => idx < options.length)
+                .map((idx) => options[idx])
+                .join(", "),
+            }
+          : effectiveFormat === "numerical"
+          ? {
+              numericValue: Number(qNumericTarget),
+              tolerance: Number(qNumericTol || 0.01),
+              text: qNumericTarget.trim(),
+            }
+          : effectiveFormat === "short_answer" ||
+            effectiveFormat === "anatomy_3d_pin" ||
+            Boolean(clickTarget) ||
+            (effectiveFormat === "image_id" && options.length === 0)
+          ? {
+              text: activePin?.answer || qAnswerText.trim() || clickTarget?.label || "Structure",
+              ...(selected3dModelKey && qAnswerText.trim() ? { structureId: qAnswerText.trim() } : {}),
+            }
+          : {
+              selectedIndex: Math.min(qCorrectIdx, Math.max(0, options.length - 1)),
+              text:
+                options[Math.min(qCorrectIdx, Math.max(0, options.length - 1))] ||
+                activePin?.answer ||
+                qAnswerText.trim(),
+            };
       const created = await createArenaCustomStation({
         stationOrder: selectedStations.length + 1,
         stationType: arenaMode,
@@ -412,13 +463,7 @@ export function ArenaSessionWizard({
         questionPrompt: qPrompt.trim(),
         questionFormat: effectiveFormat,
         options,
-        correctAnswer:
-          effectiveFormat === "short_answer" || effectiveFormat === "anatomy_3d_pin" || clickTarget || (effectiveFormat === "image_id" && options.length === 0)
-            ? {
-                text: activePin?.answer || qAnswerText.trim() || clickTarget?.label || "Structure",
-                ...(selected3dModelKey && qAnswerText.trim() ? { structureId: qAnswerText.trim() } : {}),
-              }
-            : { selectedIndex: qCorrectIdx, text: options[qCorrectIdx] || activePin?.answer || qAnswerText.trim() },
+        correctAnswer: computedCorrectAnswer,
         explanation: qExplanation.trim(),
         modelAnswer: activePin?.answer || qAnswerText.trim(),
         imageAssetId: selectedImage?.id || null,
@@ -874,8 +919,10 @@ export function ArenaSessionWizard({
                 className="h-8 rounded-md border bg-background px-2 text-xs"
               >
                 <option value="mcq">Multiple Choice (MCQ)</option>
-                <option value="image_id">Image Pin Identification</option>
+                <option value="multiple_response">Multiple Response (Select Multiple)</option>
                 <option value="short_answer">Short Answer / Text</option>
+                <option value="image_id">Image Pin Identification (Text or MCQ)</option>
+                <option value="numerical">Numerical Calculation</option>
                 <option value="anatomy_3d_pin">Z-Anatomy 3D Model Spotter</option>
               </select>
               <div className="flex items-center gap-1.5">
@@ -1149,29 +1196,72 @@ export function ArenaSessionWizard({
               </div>
             )}
 
-            {(qFormat === "mcq" || qFormat === "image_id") && (
+            {(qFormat === "mcq" || qFormat === "multiple_response" || qFormat === "image_id") && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] text-muted-foreground">
+                  {qFormat === "multiple_response"
+                    ? "Check ALL correct options below:"
+                    : qFormat === "image_id"
+                    ? "(Optional for Image Pin ID) Fill options to make it MCQ, or leave blank for typed short answer:"
+                    : "Enter options A–D and select the correct radio button:"}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {[
+                    [qOpt0, setQOpt0, 0],
+                    [qOpt1, setQOpt1, 1],
+                    [qOpt2, setQOpt2, 2],
+                    [qOpt3, setQOpt3, 3],
+                  ].map(([val, setter, idx]) => (
+                    <div key={Number(idx)} className="flex items-center gap-1.5">
+                      {qFormat === "multiple_response" ? (
+                        <input
+                          type="checkbox"
+                          checked={qMultiCorrectIndices.includes(Number(idx))}
+                          onChange={(e) => {
+                            const i = Number(idx);
+                            setQMultiCorrectIndices((prev) =>
+                              e.target.checked ? [...prev, i] : prev.filter((x) => x !== i)
+                            );
+                          }}
+                        />
+                      ) : (
+                        <input
+                          type="radio"
+                          name="arena_correct_opt"
+                          checked={qCorrectIdx === idx}
+                          onChange={() => setQCorrectIdx(Number(idx))}
+                        />
+                      )}
+                      <Input
+                        value={String(val)}
+                        onChange={(e) => (setter as (v: string) => void)(e.target.value)}
+                        placeholder={`Option ${String.fromCharCode(65 + Number(idx))}`}
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {qFormat === "numerical" && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {[
-                  [qOpt0, setQOpt0, 0],
-                  [qOpt1, setQOpt1, 1],
-                  [qOpt2, setQOpt2, 2],
-                  [qOpt3, setQOpt3, 3],
-                ].map(([val, setter, idx]) => (
-                  <div key={Number(idx)} className="flex items-center gap-1.5">
-                    <input
-                      type="radio"
-                      name="arena_correct_opt"
-                      checked={qCorrectIdx === idx}
-                      onChange={() => setQCorrectIdx(Number(idx))}
-                    />
-                    <Input
-                      value={String(val)}
-                      onChange={(e) => (setter as (v: string) => void)(e.target.value)}
-                      placeholder={`Option ${String.fromCharCode(65 + Number(idx))}`}
-                      className="h-8 text-xs"
-                    />
-                  </div>
-                ))}
+                <Input
+                  type="number"
+                  step="any"
+                  value={qNumericTarget}
+                  onChange={(e) => setQNumericTarget(e.target.value)}
+                  placeholder="Exact expected numerical value (e.g. 95)"
+                  className="h-8 text-xs font-mono"
+                />
+                <Input
+                  type="number"
+                  step="any"
+                  value={qNumericTol}
+                  onChange={(e) => setQNumericTol(e.target.value)}
+                  placeholder="Accepted tolerance (+/- e.g. 1)"
+                  className="h-8 text-xs font-mono"
+                />
               </div>
             )}
 
@@ -1270,6 +1360,48 @@ export function ArenaSessionWizard({
             </div>
 
             <div>
+              <Label className="text-xs mb-1 block">Reveal Answers &amp; Explanations</Label>
+              <select
+                value={revealAnswersMode}
+                onChange={(e) => setRevealAnswersMode(e.target.value as ArenaRevealAnswersMode)}
+                className="w-full h-9 rounded-md border bg-background px-2 text-xs"
+              >
+                <option value="after_question">After Each Question (Recommended)</option>
+                <option value="host_controlled">Host Manual Reveal Only</option>
+                <option value="after_exam">Only After Final Station</option>
+              </select>
+            </div>
+
+            <div>
+              <Label className="text-xs mb-1 block">Station Transition Pause</Label>
+              <select
+                value={transitionSeconds}
+                onChange={(e) => setTransitionSeconds(Number(e.target.value))}
+                className="w-full h-9 rounded-md border bg-background px-2 text-xs"
+              >
+                <option value={3}>3 seconds</option>
+                <option value={5}>5 seconds</option>
+                <option value={8}>8 seconds</option>
+                <option value={10}>10 seconds</option>
+              </select>
+            </div>
+
+            <div>
+              <Label className="text-xs mb-1 block">Default Time Per Station</Label>
+              <select
+                value={defaultDurationSeconds}
+                onChange={(e) => setDefaultDurationSeconds(Number(e.target.value))}
+                className="w-full h-9 rounded-md border bg-background px-2 text-xs"
+              >
+                <option value={20}>20 seconds</option>
+                <option value={30}>30 seconds</option>
+                <option value={45}>45 seconds</option>
+                <option value={60}>60 seconds</option>
+                <option value={90}>90 seconds</option>
+              </select>
+            </div>
+
+            <div>
               <Label className="text-xs mb-1 block">Candidate Privacy</Label>
               <select
                 value={privacyMode}
@@ -1281,6 +1413,21 @@ export function ArenaSessionWizard({
                 <option value="anonymous">Anonymous Aliases (Public)</option>
               </select>
             </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label className="flex items-center justify-between p-2.5 rounded-lg border border-border/50">
+              <span>Randomize MCQ Option Order</span>
+              <Switch checked={randomizeOptions} onCheckedChange={setRandomizeOptions} />
+            </label>
+            <label className="flex items-center justify-between p-2.5 rounded-lg border border-border/50">
+              <span>Allow Late Join Between Stations</span>
+              <Switch checked={allowLateBetweenStations} onCheckedChange={setAllowLateBetweenStations} />
+            </label>
+            <label className="flex items-center justify-between p-2.5 rounded-lg border border-border/50">
+              <span>Allow Reconnect Recovery</span>
+              <Switch checked={allowReconnect} onCheckedChange={setAllowReconnect} />
+            </label>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-secondary/25 border border-border/50">

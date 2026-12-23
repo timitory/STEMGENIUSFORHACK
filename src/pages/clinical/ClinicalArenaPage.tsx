@@ -171,6 +171,11 @@ export default function ClinicalArenaPage() {
   const phaseTriggerRef = useRef<string | null>(null);
   const countdownBeepRef = useRef<number | null>(null);
   const prevPhaseRef = useRef<string | null>(null);
+  const roomRef = useRef<ArenaRoom | null>(null);
+
+  useEffect(() => {
+    roomRef.current = room;
+  }, [room]);
 
   // Authenticate & fetch profile
   useEffect(() => {
@@ -455,13 +460,15 @@ export default function ClinicalArenaPage() {
         | "complete",
       payload: Record<string, unknown> = {}
     ) => {
-      if (!room) return;
+      const currentRoom = roomRef.current;
+      if (!currentRoom) return;
       setHostBusy(true);
       try {
-        const updated = await hostControlArenaRoom(room.id, action, payload);
+        const updated = await hostControlArenaRoom(currentRoom.id, action, payload);
+        roomRef.current = updated;
         setRoom(updated);
         if (action === "kick_participant") {
-          setParticipants(await fetchArenaParticipants(room.id));
+          setParticipants(await fetchArenaParticipants(currentRoom.id));
         }
         await broadcastChannelRef.current?.send({
           type: "broadcast",
@@ -474,7 +481,7 @@ export default function ClinicalArenaPage() {
         setHostBusy(false);
       }
     },
-    [room]
+    []
   );
 
   // Host triggers activate_question automatically when countdown or transition ends

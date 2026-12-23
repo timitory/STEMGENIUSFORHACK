@@ -156,6 +156,7 @@ export function ArenaLivePlayer({
   const [textDraft, setTextDraft] = useState("");
   const [numericDraft, setNumericDraft] = useState("");
   const [multiDraft, setMultiDraft] = useState<string[]>([]);
+  const [matchingDraft, setMatchingDraft] = useState<Record<string, string>>({});
   const [clickCoord, setClickCoord] = useState<{ x: number; y: number } | null>(null);
   const [selected3dStructure, setSelected3dStructure] = useState<{ id: string; name: string } | null>(null);
   const [primaryMediaUrl, setPrimaryMediaUrl] = useState<string>("");
@@ -164,6 +165,8 @@ export function ArenaLivePlayer({
   const expiredQuestionRef = useRef<string | null>(null);
   const revealSfxRef = useRef<string | null>(null);
   const autoAdvancedRef = useRef<string | null>(null);
+  const revealPhaseKeyRef = useRef<string | null>(null);
+  const revealStartedAtMsRef = useRef<number>(0);
 
   const safeStations = Array.isArray(stations) ? stations : [];
   const currentIndex = safeStations.length > 0
@@ -186,6 +189,7 @@ export function ArenaLivePlayer({
     setTextDraft("");
     setNumericDraft("");
     setMultiDraft([]);
+    setMatchingDraft({});
     setClickCoord(null);
     setSelected3dStructure(null);
 
@@ -264,13 +268,15 @@ export function ArenaLivePlayer({
     }
   }, [room.phase, room.answer_revealed, station, hasSubmitted, existingAnswer, room.audio_settings]);
 
-  // Host automatic progression when auto_timer or all_submitted is active
+  // Host automatic progression when auto_timer or all_submitted is active.
+  // Evaluated on the 250ms clock tick (no fragile setTimeout cleared by polling re-renders).
   useEffect(() => {
     if (!isHost || !station || hostBusy) return;
-    const totalStations = stations.length;
+    const totalStations = safeStations.length;
     const isLast = currentIndex >= totalStations - 1;
 
     if (room.phase === "question_active") {
+      revealPhaseKeyRef.current = null;
       const shouldRevealOnSubmit =
         room.progression_mode === "all_submitted" &&
         candidates.length > 0 &&
@@ -297,39 +303,50 @@ export function ArenaLivePlayer({
           void onHostAction("start_transition");
         }
       }
-    } else if (room.phase === "reveal" && room.progression_mode === "auto_timer") {
-      const autoKey = `rev:${currentIndex}`;
-      if (autoAdvancedRef.current === autoKey) return;
-      autoAdvancedRef.current = autoKey;
-      const timer = setTimeout(() => {
+    } else if (
+      room.phase === "reveal" &&
+      (room.progression_mode === "auto_timer" || room.progression_mode === "all_submitted")
+    ) {
+      const rKey = `rev:${currentIndex}:${room.question_started_at || ""}`;
+      if (revealPhaseKeyRef.current !== rKey) {
+        revealPhaseKeyRef.current = rKey;
+        revealStartedAtMsRef.current = Date.now();
+      }
+      if (nowMs - revealStartedAtMsRef.current >= 4000) {
+        const autoKey = `rev-advance:${rKey}`;
+        if (autoAdvancedRef.current === autoKey) return;
+        autoAdvancedRef.current = autoKey;
         if (isLast) {
           void onHostAction("complete");
         } else {
           void onHostAction("start_transition");
         }
-      }, 4500);
-      return () => clearTimeout(timer);
+      }
+    } else {
+      revealPhaseKeyRef.current = null;
     }
   }, [
     isHost,
     station,
     hostBusy,
-    stations.length,
+    safeStations.length,
     currentIndex,
     room.phase,
     room.progression_mode,
     room.reveal_answers_mode,
     room.chart_visibility_mode,
     room.question_ends_at,
+    room.question_started_at,
     candidates.length,
     submittedCount,
     secondsLeft,
+    nowMs,
     onHostAction,
   ]);
 
   // Build possibly-shuffled options while keeping original option index for fair server scoring
   const displayOptions = useMemo(() => {
-    if (!station?.options || station.options.length === 0) return [];
+    if (!Array.isArray(station?.options) || station.options.length === 0) return [];
     const list = station.options.map((text, originalIndex) => ({
       text,
       originalIndex,
@@ -807,44 +824,7 @@ export function ArenaLivePlayer({
                             <>
                               <XCircle className="w-4 h-4 text-destructive" /> Incorrect
                             </>
-                          ) : is3dStation && station.question_format === "anatomy_3d_pin" ? (
-                    <div className="space-y-2.5">
-                      <div className="p-3 rounded-lg bg-secondary/40 border border-border/60 text-xs flex items-center justify-between gap-2">
-                        <span className="text-muted-foreground">
-                          Click the requested anatomical structure on the 3D Z-Anatomy model above, or type its name below:
-                        </span>
-                        {selected3dStructure && (
-                          <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shrink-0">
-                            {selected3dStructure.name}
-                          </Badge>
-                        )}
-                      </div>
-                      <Input
-                        value={textDraft}
-                        onChange={(e) => setTextDraft(e.target.value)}
-                        placeholder={
-                          selected3dStructure
-                            ? `Selected 3D mesh: ${selected3dStructure.name} (optional custom answer override)`
-                            : "Or type structure name manually..."
-                        }
-                        className="text-sm"
-                      />
-                      <Button
-                        disabled={(!selected3dStructure && !textDraft.trim()) || submitting}
-                        onClick={() =>
-                          void submitPayload({
-                            selectedStructureId: selected3dStructure?.id || textDraft.trim(),
-                            text: textDraft.trim() || selected3dStructure?.name || "",
-                            selectedLabel: selected3dStructure?.name || textDraft.trim(),
-                          })
-                        }
-                        className="w-full gap-1.5"
-                      >
-                        {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                        Lock In 3D Structure Identification
-                      </Button>
-                    </div>
-                  ) : (
+                          ) : (
                             <>
                               <CheckCircle2 className="w-4 h-4 text-primary" /> Answer Locked In
                             </>
@@ -878,36 +858,9 @@ export function ArenaLivePlayer({
                       {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Crosshair className="w-4 h-4" />}
                       Confirm Identified Coordinate
                     </Button>
-                  ) : displayOptions.length > 0 && station.question_format !== "multiple_response" ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {displayOptions.map((opt, displayIdx) => {
-                        const style = TILE_STYLES[displayIdx % TILE_STYLES.length];
-                        return (
-                          <button
-                            key={opt.originalIndex}
-                            type="button"
-                            disabled={submitting}
-                            onClick={() =>
-                              void submitPayload({
-                                selectedIndex: opt.originalIndex,
-                                selectedLabel: opt.text,
-                                pinId: selectedPinId,
-                              })
-                            }
-                            className={`p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 active:scale-[0.98] ${style.bg}`}
-                          >
-                            <span className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs shrink-0 ${style.badge}`}>
-                              {style.shape} {style.letter}
-                            </span>
-                            <span className="text-xs sm:text-sm font-semibold text-foreground">
-                              {opt.text}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
                   ) : station.question_format === "multiple_response" && displayOptions.length > 0 ? (
                     <div className="space-y-3">
+                      <p className="text-xs text-muted-foreground">Select ALL correct options:</p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {displayOptions.map((opt) => {
                           const key = String(opt.originalIndex);
@@ -937,6 +890,81 @@ export function ArenaLivePlayer({
                       >
                         <Send className="w-4 h-4" /> Submit Selected Options
                       </Button>
+                    </div>
+                  ) : station.question_format === "matching" &&
+                    !Array.isArray(station.options) &&
+                    station.options &&
+                    typeof station.options === "object" ? (
+                    <div className="space-y-3">
+                      <p className="text-xs text-muted-foreground">Match each item on the left to its correct counterpart:</p>
+                      {((station.options as { left?: string[] }).left || []).map((leftItem) => {
+                        const rightItems = (station.options as { right?: string[] }).right || [];
+                        return (
+                          <div
+                            key={leftItem}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg border border-border/60 bg-secondary/30 text-xs"
+                          >
+                            <span className="font-semibold text-foreground">{leftItem}</span>
+                            <select
+                              value={matchingDraft[leftItem] || ""}
+                              onChange={(e) =>
+                                setMatchingDraft((prev) => ({ ...prev, [leftItem]: e.target.value }))
+                              }
+                              className="h-8 rounded-md border bg-background px-2 text-xs sm:w-64"
+                            >
+                              <option value="">Select match...</option>
+                              {rightItems.map((r) => (
+                                <option key={r} value={r}>
+                                  {r}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
+                      <Button
+                        disabled={
+                          submitting ||
+                          Object.keys(matchingDraft).length <
+                            ((station.options as { left?: string[] }).left || []).length
+                        }
+                        onClick={() => void submitPayload({ pairs: matchingDraft })}
+                        className="w-full gap-1.5"
+                      >
+                        {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                        Submit Matching Pairs
+                      </Button>
+                    </div>
+                  ) : displayOptions.length > 0 ? (
+                    <div className="space-y-2">
+                      <p className="text-xs text-muted-foreground">Choose the single best option:</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {displayOptions.map((opt, displayIdx) => {
+                          const style = TILE_STYLES[displayIdx % TILE_STYLES.length];
+                          return (
+                            <button
+                              key={opt.originalIndex}
+                              type="button"
+                              disabled={submitting}
+                              onClick={() =>
+                                void submitPayload({
+                                  selectedIndex: opt.originalIndex,
+                                  selectedLabel: opt.text,
+                                  pinId: selectedPinId,
+                                })
+                              }
+                              className={`p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 active:scale-[0.98] ${style.bg}`}
+                            >
+                              <span className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs shrink-0 ${style.badge}`}>
+                                {style.shape} {style.letter}
+                              </span>
+                              <span className="text-xs sm:text-sm font-semibold text-foreground">
+                                {opt.text}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   ) : station.question_format === "numerical" ? (
                     <div className="flex gap-2">
@@ -999,8 +1027,8 @@ export function ArenaLivePlayer({
                         onChange={(e) => setTextDraft(e.target.value)}
                         placeholder={
                           selectedPinId
-                            ? `Identify selected pin (${selectedPinId}) or enter full anatomical answer...`
-                            : "Type anatomical structure / short answer identification..."
+                            ? `Identify marked pin or enter precise anatomical/short answer...`
+                            : "Type your short answer / anatomical identification..."
                         }
                         className="min-h-[76px] text-sm"
                       />
@@ -1044,7 +1072,7 @@ export function ArenaLivePlayer({
           {/* Right Column: Live Distribution & Mini Leaderboard */}
           <div className="lg:col-span-5 space-y-4">
             <ArenaDistributionChart
-              options={station.options || []}
+              options={Array.isArray(station.options) ? station.options : []}
               distribution={distribution}
               correctIndex={correctOptionIndex}
               answerRevealed={Boolean(room.answer_revealed)}
