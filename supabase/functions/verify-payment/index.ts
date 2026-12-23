@@ -202,6 +202,70 @@ serve(async (req) => {
 
     if (session.payment_status === "paid") {
       const paymentRef = (session.payment_intent as string) || sessionId;
+      const tutoringFundingId = session.metadata?.tutoring_funding_id;
+
+      if (tutoringFundingId) {
+        const { data: settleRes } = await serviceClient.rpc("settle_tutoring_funding_record", {
+          p_funding_id: tutoringFundingId,
+          p_payment_intent: paymentRef,
+          p_stripe_session_id: session.id,
+        });
+        const { data: fRec } = await serviceClient
+          .from("tutoring_funding_records")
+          .select("student_id, tutor_id, request_id, programme_id, amount_gross")
+          .eq("id", tutoringFundingId)
+          .maybeSingle();
+
+        if (fRec && !(settleRes as any)?.already_settled) {
+          await serviceClient.from("notifications").insert({
+            user_id: fRec.student_id,
+            type: "system",
+            title: "Tutoring Funding Confirmed",
+            message: `Your payment of ₦${Number(fRec.amount_gross || 0).toLocaleString()} is confirmed and protected in STEM Genius Escrow.`,
+            action_url: fRec.programme_id ? "/my-bookings?tab=programmes" : "/tutors?tab=my-requests",
+          });
+          await sendRealTimeEmail(
+            serviceClient,
+            fRec.student_id,
+            "Tutoring Funding Confirmed",
+            `Your payment of ₦${Number(fRec.amount_gross || 0).toLocaleString()} is verified and held safely until lessons are completed.`,
+            fRec.programme_id ? "/my-bookings?tab=programmes" : "/tutors?tab=my-requests"
+          );
+          if (fRec.tutor_id) {
+            const { data: tp } = await serviceClient
+              .from("tutor_profiles")
+              .select("user_id")
+              .eq("id", fRec.tutor_id)
+              .maybeSingle();
+            if (tp?.user_id) {
+              await serviceClient.from("notifications").insert({
+                user_id: tp.user_id,
+                type: "system",
+                title: "Tutoring Programme Funded",
+                message: `Student payment of ₦${Number(fRec.amount_gross || 0).toLocaleString()} was confirmed. Sessions are now active!`,
+                action_url: "/tutor/dashboard",
+              });
+              await sendRealTimeEmail(
+                serviceClient,
+                tp.user_id,
+                "Tutoring Programme Funded",
+                `Student payment of ₦${Number(fRec.amount_gross || 0).toLocaleString()} was confirmed. You can now launch scheduled lessons.`,
+                "/tutor/dashboard"
+              );
+            }
+          }
+        }
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            status: "paid",
+            tutoringFundingId,
+          }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 }
+        );
+      }
+
       const orderIdFromMeta = session.metadata?.marketplace_order_id;
 
       let order: any = null;

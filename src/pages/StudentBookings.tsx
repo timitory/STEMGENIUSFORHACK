@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Header } from "@/components/dashboard/Header";
 import { Button } from "@/components/ui/button";
@@ -9,11 +9,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import {
   Calendar, Clock, Video, User, CheckCircle2, AlertCircle,
-  Search, ArrowRight, Loader2, Sparkles, BookOpen, ChevronRight, Bell
+  Search, ArrowRight, Loader2, Sparkles, BookOpen, ChevronRight, Bell, Layers
 } from "lucide-react";
 import { toast } from "sonner";
-import { TutorBooking } from "@/types/tutorMarketplace";
-import { fetchUserBookings } from "@/lib/tutorService";
+import { TutorBooking, TutoringProgramme } from "@/types/tutorMarketplace";
+import { fetchUserBookings, verifyTutorBookingAfterCheckout } from "@/lib/tutorService";
+import { fetchUserProgrammes } from "@/lib/openTutoringService";
+import { TutoringProgrammesManager } from "@/components/tutors/TutoringProgrammesManager";
 import {
   syncServerTimeOffset,
   evaluateJoinAccess,
@@ -24,13 +26,17 @@ import {
 
 export default function StudentBookings() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [user, setUser] = useState<any>(null);
   const [profile, setProfile] = useState<any>(null);
   const [bookings, setBookings] = useState<TutorBooking[]>([]);
+  const [programmes, setProgrammes] = useState<TutoringProgramme[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
-  const [activeTab, setActiveTab] = useState<"all" | "upcoming" | "completed">("upcoming");
+  const [activeTab, setActiveTab] = useState<"all" | "upcoming" | "completed" | "programmes">(
+    searchParams.get("tab") === "programmes" ? "programmes" : "upcoming"
+  );
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [, setClockTick] = useState(0);
 
@@ -40,20 +46,43 @@ export default function StudentBookings() {
     return () => clearInterval(timer);
   }, []);
 
+  const reloadAll = async (uid: string) => {
+    const [profResult, bookingsList, progsList] = await Promise.all([
+      supabase.from("profiles").select("*").eq("id", uid).maybeSingle(),
+      fetchUserBookings(uid, "student"),
+      fetchUserProgrammes(uid, "student"),
+    ]);
+    setProfile(profResult.data);
+    setBookings(bookingsList || []);
+    setProgrammes(progsList || []);
+  };
+
   useEffect(() => {
+    const paymentStatus = searchParams.get("payment");
+    const sessionId = searchParams.get("session_id");
+    if (paymentStatus === "success" && sessionId) {
+      verifyTutorBookingAfterCheckout(sessionId)
+        .then(({ confirmed }) => {
+          if (confirmed) toast.success("Programme funding confirmed! Sessions are now unlocked.");
+          else toast.info("Payment received! Confirming programme schedule...");
+        })
+        .catch(() => {})
+        .finally(() => {
+          const next = new URLSearchParams(searchParams);
+          next.delete("payment");
+          next.delete("session_id");
+          next.delete("funding_id");
+          setSearchParams(next);
+        });
+    }
+
     supabase.auth.getSession().then(async ({ data: { session } }) => {
       if (!session?.user) {
         navigate("/auth");
         return;
       }
       setUser(session.user);
-      const [profResult, bookingsList] = await Promise.all([
-        supabase.from("profiles").select("*").eq("id", session.user.id).maybeSingle(),
-        fetchUserBookings(session.user.id, "student"),
-      ]);
-
-      setProfile(profResult.data);
-      setBookings(bookingsList || []);
+      await reloadAll(session.user.id);
       setLoading(false);
     });
   }, [navigate]);
@@ -110,13 +139,23 @@ export default function StudentBookings() {
             </p>
           </div>
 
-          <Button
-            onClick={() => navigate("/tutors")}
-            className="bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs gap-1.5 glow-primary shadow-lg"
-          >
-            <User className="w-4 h-4" />
-            Book a New Teacher
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              onClick={() => navigate("/tutors?tab=open-requests&create=1")}
+              className="border-accent/40 text-accent hover:bg-accent/10 font-semibold text-xs gap-1.5"
+            >
+              <Sparkles className="w-4 h-4" />
+              Post Open Request
+            </Button>
+            <Button
+              onClick={() => navigate("/tutors")}
+              className="bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs gap-1.5 glow-primary shadow-lg"
+            >
+              <User className="w-4 h-4" />
+              Book a New Teacher
+            </Button>
+          </div>
         </div>
 
         {/* Search & Tabs */}
@@ -126,7 +165,7 @@ export default function StudentBookings() {
             onValueChange={(v) => setActiveTab(v as any)}
             className="w-full md:w-auto"
           >
-            <TabsList className="bg-secondary/60 border border-border/60">
+            <TabsList className="bg-secondary/60 border border-border/60 flex flex-wrap h-auto">
               <TabsTrigger value="upcoming" className="text-xs">
                 Upcoming ({upcomingCount})
               </TabsTrigger>
@@ -135,6 +174,10 @@ export default function StudentBookings() {
               </TabsTrigger>
               <TabsTrigger value="all" className="text-xs">
                 All Sessions ({bookings.length})
+              </TabsTrigger>
+              <TabsTrigger value="programmes" className="text-xs gap-1">
+                <Layers className="w-3.5 h-3.5 text-primary" />
+                Programmes ({programmes.length})
               </TabsTrigger>
             </TabsList>
           </Tabs>
@@ -151,7 +194,15 @@ export default function StudentBookings() {
         </div>
 
         {/* Content list */}
-        {filteredBookings.length === 0 ? (
+        {activeTab === "programmes" && user?.id ? (
+          <TutoringProgrammesManager
+            programmes={programmes}
+            role="student"
+            currentUserId={user.id}
+            serverOffsetMs={serverOffsetMs}
+            onRefresh={() => void reloadAll(user.id)}
+          />
+        ) : filteredBookings.length === 0 ? (
           <Card className="p-12 glass-card border-border/60 text-center space-y-4">
             <div className="w-16 h-16 rounded-2xl bg-primary/20 border border-primary/40 flex items-center justify-center mx-auto text-primary">
               <Calendar className="w-8 h-8" />

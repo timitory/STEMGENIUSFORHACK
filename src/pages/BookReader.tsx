@@ -19,6 +19,8 @@ import { ImageGallery } from "@/components/marketplace/ImageGallery";
 import { OrderChat } from "@/components/marketplace/OrderChat";
 import { PurchaseSuccessModal } from "@/components/marketplace/PurchaseSuccessModal";
 import { addToCart, getCartItems, subscribeCart } from "@/lib/marketplaceService";
+import { MatchingTutorsPanel } from "@/components/tutors/MatchingTutorsPanel";
+import { isAcademicResourceListing } from "@/lib/tutorMatcher";
 
 const db = supabase as any;
 
@@ -695,6 +697,20 @@ export default function BookReader() {
                 </Card>
               ))}
             </div>
+          </section>
+        )}
+
+        {isAcademicResourceListing(book) && (
+          <section className="pt-2">
+            <MatchingTutorsPanel
+              subject={book.category}
+              topics={Array.isArray(book.tags) ? book.tags : []}
+              category={book.category}
+              title={book.title}
+              description={book.description}
+              heading={`Verified Tutors for "${book.title}"`}
+              subtitle="Study this textbook or resource faster with verified tutors teaching this subject and topic."
+            />
           </section>
         )}
       </main>

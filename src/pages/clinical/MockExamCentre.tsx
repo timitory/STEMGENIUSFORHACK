@@ -387,6 +387,18 @@ export default function MockExamCentre() {
           </TabsContent>
 
           <TabsContent value="rooms" className="space-y-5">
+            <Card className="p-4 border-primary/40 bg-primary/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <Badge className="bg-primary text-primary-foreground text-[10px]">UPGRADED MULTIPLAYER ENGINE</Badge>
+                <p className="text-sm font-bold text-foreground">STEM Genius Clinical Arena is live!</p>
+                <p className="text-xs text-muted-foreground">
+                  Host Kahoot-style timed Steeplechase, OSCE rubric rooms &amp; live Viva Voce rooms with custom per-question durations, audio cues, and live charts.
+                </p>
+              </div>
+              <Button size="sm" onClick={() => navigate("/clinical-lab/arena")} className="shrink-0">
+                Open Clinical Arena
+              </Button>
+            </Card>
             {activeRoom ? (
               <Card className="p-5 space-y-4 border-primary/40">
                 <div className="flex flex-wrap items-center justify-between gap-3">

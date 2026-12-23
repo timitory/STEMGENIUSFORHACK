@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Header } from "@/components/dashboard/Header";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { 
   GraduationCap, Calendar, DollarSign, Clock, Star, Video, 
   ShieldCheck, ArrowRight, CheckCircle2, AlertCircle, Building2, 
-  Send, Users, BookOpen, Loader2, Bell
+  Send, Users, BookOpen, Loader2, Bell, Sparkles, Layers
 } from "lucide-react";
 import { toast } from "sonner";
 import { 
@@ -21,6 +21,9 @@ import {
   updateTutorBankDetails, 
   fetchTutorReviews 
 } from "@/lib/tutorService";
+import { fetchUserProgrammes } from "@/lib/openTutoringService";
+import { TutorOpenBoardSection } from "@/components/tutors/TutorOpenBoardSection";
+import { TutoringProgrammesManager } from "@/components/tutors/TutoringProgrammesManager";
 import {
   syncServerTimeOffset,
   evaluateJoinAccess,
@@ -28,14 +31,16 @@ import {
   sendSessionReminderNotification,
   TUTOR_ROOM_JOIN_WINDOW_MINUTES,
 } from "@/lib/classroomTiming";
-import { TutorProfile, TutorBooking, TutorWallet, TutorReview } from "@/types/tutorMarketplace";
+import { TutorProfile, TutorBooking, TutorWallet, TutorReview, TutoringProgramme } from "@/types/tutorMarketplace";
 
 export default function TutorDashboard() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [user, setUser] = useState<any>(null);
   const [profile, setProfile] = useState<any>(null);
   const [tutor, setTutor] = useState<TutorProfile | null>(null);
   const [bookings, setBookings] = useState<TutorBooking[]>([]);
+  const [programmes, setProgrammes] = useState<TutoringProgramme[]>([]);
   const [wallet, setWallet] = useState<TutorWallet | null>(null);
   const [reviews, setReviews] = useState<TutorReview[]>([]);
   const [loading, setLoading] = useState(true);
@@ -84,15 +89,17 @@ export default function TutorDashboard() {
 
       setTutor(tutorData);
 
-      const [bookingsData, walletData, reviewsData] = await Promise.all([
+      const [bookingsData, walletData, reviewsData, programmesData] = await Promise.all([
         fetchUserBookings(userId, "tutor"),
         fetchTutorWallet(tutorData.id),
         fetchTutorReviews(tutorData.id),
+        fetchUserProgrammes(userId, "tutor", tutorData.id),
       ]);
 
       setBookings(bookingsData);
       setWallet(walletData);
       setReviews(reviewsData);
+      setProgrammes(programmesData);
 
       if (walletData) {
         setBankName(walletData.bank_name || "");
@@ -214,11 +221,19 @@ export default function TutorDashboard() {
           </div>
 
           {/* Main Tabs */}
-          <Tabs defaultValue="bookings" className="space-y-6">
-            <TabsList className="bg-secondary/60 p-1 border border-border/50">
+          <Tabs defaultValue={searchParams.get("tab") || "bookings"} className="space-y-6">
+            <TabsList className="bg-secondary/60 p-1 border border-border/50 flex flex-wrap h-auto">
               <TabsTrigger value="bookings" className="gap-2">
                 <Calendar className="w-4 h-4" />
                 Scheduled Lessons ({upcomingBookings.length})
+              </TabsTrigger>
+              <TabsTrigger value="opportunities" className="gap-2">
+                <Sparkles className="w-4 h-4 text-accent" />
+                Open Student Requests
+              </TabsTrigger>
+              <TabsTrigger value="programmes" className="gap-2">
+                <Layers className="w-4 h-4 text-primary" />
+                Programmes ({programmes.length})
               </TabsTrigger>
               <TabsTrigger value="payouts" className="gap-2">
                 <DollarSign className="w-4 h-4" />
@@ -229,6 +244,22 @@ export default function TutorDashboard() {
                 Student Reviews ({reviews.length})
               </TabsTrigger>
             </TabsList>
+
+            <TabsContent value="opportunities" className="space-y-4">
+              <TutorOpenBoardSection tutor={tutor} />
+            </TabsContent>
+
+            <TabsContent value="programmes" className="space-y-4">
+              {user?.id && (
+                <TutoringProgrammesManager
+                  programmes={programmes}
+                  role="tutor"
+                  currentUserId={user.id}
+                  serverOffsetMs={serverOffsetMs}
+                  onRefresh={() => void loadTutorData(user.id)}
+                />
+              )}
+            </TabsContent>
 
             {/* TAB 1: SCHEDULED LESSONS */}
             <TabsContent value="bookings" className="space-y-4">

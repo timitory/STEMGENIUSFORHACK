@@ -56,6 +56,26 @@ serve(async (req) => {
     if (event.type === "checkout.session.completed") {
       const session = event.data.object as Stripe.Checkout.Session;
 
+      // ── Open Tutoring Request / Programme / Session Funding ─────────────
+      const tutoringFundingId = session.metadata?.tutoring_funding_id;
+      if (tutoringFundingId) {
+        if (session.payment_status !== "paid") {
+          return new Response("OK", { status: 200 });
+        }
+        const paymentIntentId = (session.payment_intent as string) || session.id;
+        const { error: settleErr } = await serviceClient.rpc("settle_tutoring_funding_record", {
+          p_funding_id: tutoringFundingId,
+          p_payment_intent: paymentIntentId,
+          p_stripe_session_id: session.id,
+        });
+        if (settleErr) {
+          console.error("Failed to settle tutoring funding record:", settleErr);
+        } else {
+          console.log(`Tutoring funding record ${tutoringFundingId} settled`);
+        }
+        return new Response("OK", { status: 200 });
+      }
+
       // Only process tutor bookings (identified by booking_id in metadata)
       const bookingId = session.metadata?.booking_id;
       if (!bookingId) {
@@ -108,6 +128,14 @@ serve(async (req) => {
 
     else if (event.type === "checkout.session.expired") {
       const session = event.data.object as Stripe.Checkout.Session;
+      const tutoringFundingId = session.metadata?.tutoring_funding_id;
+      if (tutoringFundingId) {
+        await serviceClient
+          .from("tutoring_funding_records")
+          .update({ status: "expired", updated_at: new Date().toISOString() })
+          .eq("id", tutoringFundingId)
+          .eq("status", "awaiting_payment");
+      }
       const bookingId = session.metadata?.booking_id;
       if (bookingId) {
         await serviceClient
@@ -123,6 +151,10 @@ serve(async (req) => {
       const charge = event.data.object as Stripe.Charge;
       const paymentIntentId = charge.payment_intent as string;
       if (paymentIntentId) {
+        await serviceClient
+          .from("tutoring_funding_records")
+          .update({ status: "refunded", refund_reference: charge.id, updated_at: new Date().toISOString() })
+          .eq("payment_intent_id", paymentIntentId);
         await serviceClient
           .from("tutor_bookings")
           .update({ payment_status: "refunded", status: "cancelled" })

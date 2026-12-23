@@ -25,6 +25,7 @@ import {
   getUserBookmarks,
 } from "@/lib/pastQuestionsService";
 import { ExamType, Institution, ExamDepartment, PastQuestionSession, PastQuestionBookmark } from "@/types/pastQuestions";
+import { MatchingTutorsPanel } from "@/components/tutors/MatchingTutorsPanel";
 import SUBJECTED from "./Subjects";
 
 const CURATED_LIBRARY_STACKS = [
@@ -694,6 +695,18 @@ export default function PastQuestionsHub() {
                     </Button>
                   </div>
                 </div>
+
+                {/* Linked Marketplace Tutors matched to selected subject/topic/exam */}
+                <MatchingTutorsPanel
+                  subject={selectedSubject !== "all" ? selectedSubject : undefined}
+                  topics={selectedTopic !== "all" ? [selectedTopic] : undefined}
+                  examBody={activeExamTypeObj?.name}
+                  heading={
+                    selectedSubject !== "all"
+                      ? `Need help with ${selectedSubject}${selectedTopic !== "all" ? ` (${selectedTopic})` : ""}? Book a Verified Tutor`
+                      : "Verified Subject Tutors for Past Question Coaching"
+                  }
+                />
               </div>
             </TabsContent>
 

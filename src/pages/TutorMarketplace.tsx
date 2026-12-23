@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Header } from "@/components/dashboard/Header";
 import { Button } from "@/components/ui/button";
@@ -9,26 +9,39 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { 
   Users, Search, Star, ShieldCheck, CheckCircle2, Clock, 
   Sparkles, Calendar, DollarSign, Award, ChevronRight, UserPlus, 
-  Filter, GraduationCap, Video, BookOpen, Loader2
+  Filter, GraduationCap, Video, BookOpen, Loader2, Megaphone
 } from "lucide-react";
 import { toast } from "sonner";
-import { fetchTutors, checkUserTutorStatus, submitTutorApplication } from "@/lib/tutorService";
+import { fetchTutors, checkUserTutorStatus, submitTutorApplication, verifyTutorBookingAfterCheckout } from "@/lib/tutorService";
 import { TutorProfile } from "@/types/tutorMarketplace";
+import { StudentOpenRequestsSection } from "@/components/tutors/StudentOpenRequestsSection";
+import { TutorOpenBoardSection } from "@/components/tutors/TutorOpenBoardSection";
 import SUBJECTED from "./Subjects";
 
 export default function TutorMarketplace() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [user, setUser] = useState<any>(null);
   const [profile, setProfile] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
+  const initialTabParam = searchParams.get("tab");
+  const [marketplaceTab, setMarketplaceTab] = useState<"browse" | "open-requests" | "tutor-board">(
+    initialTabParam === "open-requests" || initialTabParam === "my-requests"
+      ? "open-requests"
+      : initialTabParam === "tutor-board"
+      ? "tutor-board"
+      : "browse"
+  );
+
   // Directory state
   const [tutors, setTutors] = useState<TutorProfile[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedSubject, setSelectedSubject] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
+  const [selectedSubject, setSelectedSubject] = useState<string>(() => searchParams.get("subject") || "all");
   const [selectedExamType, setSelectedExamType] = useState<string>("all");
   const [filterFreeOnly, setFilterFreeOnly] = useState(false);
   const [userTutorProfile, setUserTutorProfile] = useState<TutorProfile | null>(null);
@@ -47,6 +60,30 @@ export default function TutorMarketplace() {
   const [isSubmittingApp, setIsSubmittingApp] = useState(false);
 
   useEffect(() => {
+    const paymentStatus = searchParams.get("payment");
+    const sessionId = searchParams.get("session_id");
+    if (paymentStatus === "success" && sessionId) {
+      verifyTutorBookingAfterCheckout(sessionId)
+        .then(({ confirmed }) => {
+          if (confirmed) toast.success("Tutoring request funding confirmed & secured in Escrow!");
+          else toast.info("Payment received — funding confirmation is syncing.");
+        })
+        .catch(() => {})
+        .finally(() => {
+          const next = new URLSearchParams(searchParams);
+          next.delete("payment");
+          next.delete("session_id");
+          next.delete("funding_id");
+          setSearchParams(next);
+        });
+    } else if (paymentStatus === "cancelled") {
+      toast.warning("Funding checkout cancelled.");
+      const next = new URLSearchParams(searchParams);
+      next.delete("payment");
+      next.delete("funding_id");
+      setSearchParams(next);
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user ?? null);
       if (!session?.user) {
@@ -233,6 +270,44 @@ export default function TutorMarketplace() {
             </div>
           </div>
 
+          {/* Two-Pathway Tabs: Traditional Tutor Directory vs Open Tutoring Requests */}
+          <Tabs value={marketplaceTab} onValueChange={(v) => setMarketplaceTab(v as any)} className="space-y-6">
+            <TabsList className="bg-secondary/60 p-1 border border-border/60 flex flex-wrap h-auto">
+              <TabsTrigger value="browse" className="text-xs gap-1.5 py-2">
+                <Users className="w-3.5 h-3.5" />
+                Pathway A: Browse Verified Tutors ({filteredTutors.length})
+              </TabsTrigger>
+              <TabsTrigger value="open-requests" className="text-xs gap-1.5 py-2">
+                <Megaphone className="w-3.5 h-3.5 text-accent" />
+                Pathway B: Post Open Tutoring Request
+              </TabsTrigger>
+              {userTutorProfile?.verification_status === "verified" && (
+                <TabsTrigger value="tutor-board" className="text-xs gap-1.5 py-2">
+                  <Sparkles className="w-3.5 h-3.5 text-primary" />
+                  Tutor Opportunity Board
+                </TabsTrigger>
+              )}
+            </TabsList>
+
+            <TabsContent value="open-requests" className="space-y-6">
+              {user?.id && (
+                <StudentOpenRequestsSection
+                  studentId={user.id}
+                  initialSubject={searchParams.get("subject") || undefined}
+                  initialTopic={searchParams.get("topic") || undefined}
+                  autoOpenCreate={searchParams.get("create") === "1"}
+                  initialSelectedRequestId={searchParams.get("request")}
+                />
+              )}
+            </TabsContent>
+
+            {userTutorProfile?.verification_status === "verified" && (
+              <TabsContent value="tutor-board" className="space-y-6">
+                <TutorOpenBoardSection tutor={userTutorProfile} />
+              </TabsContent>
+            )}
+
+            <TabsContent value="browse" className="space-y-6">
           {/* Search & Filter Bar */}
           <Card className="p-4 sm:p-5 glass-card border-border/60 space-y-4">
             <div className="flex flex-col sm:flex-row items-center gap-3">
@@ -413,6 +488,8 @@ export default function TutorMarketplace() {
               </div>
             )}
           </div>
+            </TabsContent>
+          </Tabs>
         </div>
       </main>
 
