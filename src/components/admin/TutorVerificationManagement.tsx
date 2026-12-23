@@ -12,12 +12,14 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { adminFetchTutorApplications, adminUpdateTutorStatus, adminAdjustTutorProfile } from "@/lib/tutorService";
+import { AdminOpenTutoringTab } from "./AdminOpenTutoringTab";
 
 interface TutorVerificationManagementProps {
   onLogActivity: (action: string, targetType: string, targetId: string, details: string) => void;
 }
 
 export function TutorVerificationManagement({ onLogActivity }: TutorVerificationManagementProps) {
+  const [adminView, setAdminView] = useState<"tutors" | "open_requests">("tutors");
   const [tutors, setTutors] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -142,6 +144,33 @@ export function TutorVerificationManagement({ onLogActivity }: TutorVerification
           </Badge>
         )}
       </div>
+
+      {/* Admin View Switcher */}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant={adminView === "tutors" ? "default" : "outline"}
+          onClick={() => setAdminView("tutors")}
+          className="text-xs h-8 gap-1.5"
+        >
+          <Users className="w-3.5 h-3.5" />
+          Tutor Applications ({tutors.length})
+        </Button>
+        <Button
+          size="sm"
+          variant={adminView === "open_requests" ? "default" : "outline"}
+          onClick={() => setAdminView("open_requests")}
+          className="text-xs h-8 gap-1.5"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-accent" />
+          Open Tutoring Requests, Programmes &amp; Policies
+        </Button>
+      </div>
+
+      {adminView === "open_requests" ? (
+        <AdminOpenTutoringTab onLogActivity={onLogActivity} />
+      ) : (
+        <>
 
       {/* Filter Bar */}
       <Card className="p-4 glass-card border-border/60 flex flex-col sm:flex-row items-center gap-3">
@@ -373,6 +402,8 @@ export function TutorVerificationManagement({ onLogActivity }: TutorVerification
           </DialogFooter>
         </DialogContent>
       </Dialog>
+        </>
+      )}
     </div>
   );
 }

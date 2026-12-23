@@ -475,6 +475,17 @@ STRICT SAFETY & ACCURACY RULES:
   "visible_structures": [
     { "name": "string", "confidence": "low" | "moderate" | "high", "rationale": "string" }
   ],
+  "suggested_pins": [
+    {
+      "label": "Pin A",
+      "structure_name": "string",
+      "x": 50,
+      "y": 50,
+      "confidence": "low" | "moderate" | "high",
+      "question_prompt": "string",
+      "suggested_answer": "string"
+    }
+  ],
   "draft_questions": [
     {
       "prompt": "string",
@@ -494,7 +505,7 @@ STRICT SAFETY & ACCURACY RULES:
 Subject: ${subject || "Anatomy / Clinical Medicine"}
 Topic: ${topic || "Unspecified"}
 Reported Modality: ${modality || "Unknown"}
-Generate up to 3 high-yield draft questions with answer keys, explanations, and explicit uncertainty notes where applicable.`;
+Generate up to 3 high-yield draft questions with answer keys, explanations, approximate normalized (0-100) x/y suggested pin coordinates if structures are clearly identifiable, and explicit uncertainty notes where applicable.`;
 
       const analysis = await callGeminiVisionJson(systemPrompt, userPrompt, resolvedBase64, resolvedMime);
       analysis.analyzed_at = new Date().toISOString();
@@ -507,6 +518,89 @@ Generate up to 3 high-yield draft questions with answer keys, explanations, and 
       }
 
       return new Response(JSON.stringify({ analysis }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ─── ACTION B4: ARENA MULTIPLAYER VIVA ADVISORY SCORING ───────────────
+    if (action === "score_arena_viva_advisory") {
+      const { roomId, stationId, candidateUserId, transcript } = body;
+      if (!roomId || !stationId || !candidateUserId) {
+        return new Response(JSON.stringify({ error: "roomId, stationId, candidateUserId required" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const { data: isHost } = await adminClient.rpc("is_arena_host", { p_room_id: roomId, p_uid: userId });
+      if (!isHost && userId !== candidateUserId) {
+        return new Response(JSON.stringify({ error: "Forbidden" }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const [{ data: station }, { data: ak }] = await Promise.all([
+        adminClient.from("clinical_exam_stations").select("*").eq("id", stationId).single(),
+        adminClient.from("clinical_station_answer_keys").select("*").eq("station_id", stationId).maybeSingle(),
+      ]);
+      if (!station) throw new Error("Station not found");
+
+      const maxMarks = Number(station.max_marks || 10);
+      const advisoryPrompt = `You are an impartial medical Viva Voce Examiner advisor.
+Analyze the candidate's ACTUAL spoken/written transcript ONLY against the examiner rubric and expected answer.
+Your assessment is strictly advisory; the human examiner retains final scoring authority.
+Return ONLY valid JSON:
+{
+  "rubric_scores": {
+    "knowledge_accuracy": number (0-2),
+    "completeness": number (0-2),
+    "clinical_reasoning": number (0-2),
+    "communication": number (0-2),
+    "relevance": number (0-2)
+  },
+  "suggested_score": number (0 to ${maxMarks}),
+  "key_concepts_mentioned": ["string"],
+  "missing_concepts": ["string"],
+  "suggested_follow_up": "string",
+  "advisory_feedback": "string",
+  "disclaimer": "AI advisory only — examiner holds final grading authority."
+}`;
+      const advisory = await callGeminiJson(
+        advisoryPrompt,
+        `Question: ${station.question_prompt}\nExpected / Model Answer: ${ak?.model_answer || ak?.explanation || "Standard medical curriculum knowledge"}\nCandidate Transcript: ${transcript || "(Empty response)"}`
+      );
+      return new Response(JSON.stringify({ advisory }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ─── ACTION B5: AI ARENA QUESTION DRAFT HELPER FOR ANY HOST ───────────
+    if (action === "generate_arena_questions") {
+      const { subject, topic, examMode, count, difficulty } = body;
+      const qCount = Math.max(1, Math.min(Number(count) || 3, 10));
+      const draftSys = `You are a medical education faculty author creating LIVE multiplayer ${examMode || "steeplechase"} questions.
+Return ONLY valid JSON:
+{
+  "questions": [
+    {
+      "title": "string",
+      "question_prompt": "string",
+      "question_format": "mcq" | "short_answer",
+      "options": ["string", "string", "string", "string"],
+      "selectedIndex": 0,
+      "answer_text": "string",
+      "explanation": "string",
+      "learning_objectives": "string",
+      "difficulty": "easy" | "medium" | "hard",
+      "duration_seconds": 45,
+      "max_marks": 10
+    }
+  ]
+}`;
+      const resJson = await callGeminiJson(
+        draftSys,
+        `Create ${qCount} high-yield ${examMode || "steeplechase"} questions for Subject: ${subject || "Anatomy"}, Topic: ${topic || "General"}, Difficulty: ${difficulty || "medium"}.`
+      );
+      return new Response(JSON.stringify(resJson), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }

@@ -782,6 +782,9 @@ export async function ensureBidirectionalTransceivers(
       if (liveTrack && transceiver.sender.track?.id !== liveTrack.id) {
         try {
           await transceiver.sender.replaceTrack(liveTrack);
+          if (localStream && typeof (transceiver.sender as RTCRtpSender & { setStreams?: (...streams: MediaStream[]) => void }).setStreams === "function") {
+            (transceiver.sender as RTCRtpSender & { setStreams: (...streams: MediaStream[]) => void }).setStreams(localStream);
+          }
         } catch (err) {
           console.warn(`[WebRTC] Could not attach live ${kind} track onto transceiver:`, err);
         }
@@ -833,9 +836,22 @@ export async function syncPeerSendersAndRenegotiate(
     if (existingSender) {
       const currentTrackId = existingSender.track?.id ?? null;
       const nextTrackId = track?.id ?? null;
+      const hadNoTrackBefore = !currentTrackId && Boolean(track);
       if (currentTrackId !== nextTrackId) {
         try {
           await existingSender.replaceTrack(track);
+          if (
+            track &&
+            stream &&
+            typeof (existingSender as RTCRtpSender & { setStreams?: (...streams: MediaStream[]) => void }).setStreams === "function"
+          ) {
+            (existingSender as RTCRtpSender & { setStreams: (...streams: MediaStream[]) => void }).setStreams(stream);
+          }
+          // When transitioning from sender.track=null -> active track, force a clean SDP
+          // renegotiation so remote browsers bind msid/SSRC and fire unmute/ontrack reliably.
+          if (hadNoTrackBefore) {
+            needsRenegotiation = true;
+          }
         } catch (err) {
           console.warn(`[WebRTC] replaceTrack(${kind}) failed; marking for renegotiation:`, err);
           if (track && stream) {

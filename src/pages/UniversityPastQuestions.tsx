@@ -37,6 +37,7 @@ import {
   PastQuestionCollection,
 } from "@/types/pastQuestions";
 import { PDFDocumentReader } from "@/components/pastQuestions/PDFDocumentReader";
+import { MatchingTutorsPanel } from "@/components/tutors/MatchingTutorsPanel";
 
 const EXAM_SYSTEM_LABELS: Record<string, string> = {
   block: "Block Examination System",
@@ -531,6 +532,40 @@ export default function UniversityPastQuestions() {
             </div>
           )}
         </div>
+
+        {/* Linked Tutors matched by University Course, Programme, or Collection Subject/Topics */}
+        {(() => {
+          const activeCourseObj = courses.find((c) => c.id === selectedCourse);
+          const derivedSubject =
+            activeCourseObj?.title ||
+            collections[0]?.subject ||
+            activeProgramme?.name ||
+            (searchQuery.trim() || undefined);
+          const derivedTopics = Array.from(
+            new Set(
+              [
+                activeCourseObj?.title,
+                activeCourseObj?.course_code,
+                searchQuery.trim() || undefined,
+                ...collections.slice(0, 4).flatMap((c) => [c.subject, c.title, c.course_code]),
+              ].filter(Boolean) as string[]
+            )
+          );
+          return (
+            <MatchingTutorsPanel
+              subject={derivedSubject}
+              topics={derivedTopics}
+              courseCode={activeCourseObj?.course_code || collections[0]?.course_code}
+              examBody="UNIVERSITY"
+              heading={
+                derivedSubject
+                  ? `Tutors Available for ${derivedSubject}`
+                  : "Verified University Course Tutors"
+              }
+              subtitle="Matched to the subject, course code, and topics in these past questions (e.g. Anatomy, Physiology, Engineering)."
+            />
+          );
+        })()}
       </main>
 
       {/* CBT PRE-QUIZ CONFIGURATION DIALOG */}

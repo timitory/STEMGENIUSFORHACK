@@ -370,8 +370,15 @@ export default function MockExamCentre() {
               {mockTemplates.map((tpl) => (
                 <Card key={tpl.id} className="p-5 flex flex-col justify-between gap-4 border-purple-500/30">
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <Badge variant="outline" className="text-[10px] uppercase">{tpl.exam_type.replace("_", " ")}</Badge>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline" className="text-[10px] uppercase">{tpl.exam_type.replace("_", " ")}</Badge>
+                        {tpl.created_by && (
+                          <Badge className="text-[10px] bg-primary/15 text-primary border-primary/30">
+                            Host / Community Quiz
+                          </Badge>
+                        )}
+                      </div>
                       <span className="text-xs font-mono text-muted-foreground">{tpl.total_stations} stations</span>
                     </div>
                     <h3 className="text-base font-bold text-foreground">{tpl.title}</h3>
@@ -387,6 +394,18 @@ export default function MockExamCentre() {
           </TabsContent>
 
           <TabsContent value="rooms" className="space-y-5">
+            <Card className="p-4 border-primary/40 bg-primary/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <Badge className="bg-primary text-primary-foreground text-[10px]">UPGRADED MULTIPLAYER ENGINE</Badge>
+                <p className="text-sm font-bold text-foreground">STEM Genius Clinical Arena is live!</p>
+                <p className="text-xs text-muted-foreground">
+                  Host Kahoot-style timed Steeplechase, OSCE rubric rooms &amp; live Viva Voce rooms with custom per-question durations, audio cues, and live charts.
+                </p>
+              </div>
+              <Button size="sm" onClick={() => navigate("/clinical-lab/arena")} className="shrink-0">
+                Open Clinical Arena
+              </Button>
+            </Card>
             {activeRoom ? (
               <Card className="p-5 space-y-4 border-primary/40">
                 <div className="flex flex-wrap items-center justify-between gap-3">

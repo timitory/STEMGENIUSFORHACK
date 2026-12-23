@@ -77,6 +77,7 @@ import ProceduralSkillsLab from "./pages/clinical/ProceduralSkillsLab";
 import MockExamCentre from "./pages/clinical/MockExamCentre";
 import ClinicalPerformanceDashboard from "./pages/clinical/ClinicalPerformanceDashboard";
 import ClinicalEducatorPage from "./pages/clinical/ClinicalEducatorPage";
+import ClinicalArenaPage from "./pages/clinical/ClinicalArenaPage";
 
 const queryClient = new QueryClient();
 
@@ -178,6 +179,8 @@ const App = () => (
           <Route path="/clinical-lab/interpretation" element={<ClinicalInterpretationLab />} />
           <Route path="/clinical-lab/procedures" element={<ProceduralSkillsLab />} />
           <Route path="/clinical-lab/mock-exams" element={<MockExamCentre />} />
+          <Route path="/clinical-lab/arena" element={<ClinicalArenaPage />} />
+          <Route path="/clinical-lab/arena/:roomId" element={<ClinicalArenaPage />} />
           <Route path="/clinical-lab/performance" element={<ClinicalPerformanceDashboard />} />
           <Route path="/clinical-lab/educator" element={<ClinicalEducatorPage />} />
           {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}

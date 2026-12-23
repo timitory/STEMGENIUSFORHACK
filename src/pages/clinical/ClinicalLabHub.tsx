@@ -23,6 +23,7 @@ import {
   FileSearch,
   FlaskConical,
   Mic,
+  Radio,
   ShieldCheck,
   Stethoscope,
   Timer,
@@ -135,11 +136,15 @@ export default function ClinicalLabHub() {
               </p>
 
               <div className="flex flex-wrap gap-2 pt-1">
-                <Button onClick={() => navigate("/clinical-lab/steeplechase")} className="gap-1.5">
+                <Button onClick={() => navigate("/clinical-lab/arena")} className="gap-1.5 bg-gradient-to-r from-primary to-accent text-primary-foreground shadow-md">
+                  <Radio className="h-4 w-4" />
+                  Launch Clinical Arena (Live Multiplayer)
+                </Button>
+                <Button variant="secondary" onClick={() => navigate("/clinical-lab/steeplechase")} className="gap-1.5">
                   <Timer className="h-4 w-4" />
                   Start Steeplechase
                 </Button>
-                <Button variant="secondary" onClick={() => navigate("/clinical-lab/osce")} className="gap-1.5">
+                <Button variant="outline" onClick={() => navigate("/clinical-lab/osce")} className="gap-1.5">
                   <UserCheck className="h-4 w-4" />
                   Enter OSCE Station
                 </Button>
@@ -198,6 +203,29 @@ export default function ClinicalLabHub() {
         )}
 
         <ClinicalDisclaimerBanner />
+
+        {/* Unified Clinical Arena Feature Highlight */}
+        <Card className="p-4 sm:p-5 border-primary/40 bg-gradient-to-r from-primary/15 via-background to-accent/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge className="bg-primary text-primary-foreground text-[10px] uppercase">
+                NEW • LIVE MULTIPLAYER
+              </Badge>
+              <span className="text-xs font-mono text-muted-foreground">
+                Steeplechase • OSCE • Viva Voce
+              </span>
+            </div>
+            <h2 className="text-base sm:text-lg font-extrabold text-foreground">
+              STEM Genius Clinical Arena
+            </h2>
+            <p className="text-xs text-muted-foreground max-w-2xl">
+              Compete or assess cohorts in real time with server-synchronized countdown timers, per-question timing, anatomical click-to-identify targets, live response bar charts &amp; podium analytics.
+            </p>
+          </div>
+          <Button onClick={() => navigate("/clinical-lab/arena")} className="gap-1.5 shrink-0">
+            <Radio className="h-4 w-4" /> Open Clinical Arena
+          </Button>
+        </Card>
 
         {/* 9 Core Sections A-I */}
         <section className="space-y-4">

@@ -255,10 +255,12 @@ function RemotePeerAudio({
     const el = audioElRef.current;
     if (!el) return;
 
-    const tryPlay = () => {
-      if (el.srcObject !== stream) {
+    const tryPlay = (forceRebind = false) => {
+      if (forceRebind || el.srcObject !== stream) {
         el.srcObject = stream;
       }
+      if (stream.getAudioTracks().length === 0) return;
+      el.muted = false;
       el.play()
         .then(() => {
           onAutoplayPlaying?.();
@@ -271,23 +273,24 @@ function RemotePeerAudio({
         });
     };
 
-    tryPlay();
+    tryPlay(true);
 
+    const onUnmute = () => tryPlay(true);
     const attachTrackPlay = (t: MediaStreamTrack) => {
       if (t.kind === "audio") {
-        t.addEventListener("unmute", tryPlay);
+        t.addEventListener("unmute", onUnmute);
       }
     };
     stream.getAudioTracks().forEach(attachTrackPlay);
 
     const onAddTrack = (ev: MediaStreamTrackEvent) => {
       if (ev.track) attachTrackPlay(ev.track);
-      tryPlay();
+      tryPlay(true);
     };
     stream.addEventListener("addtrack", onAddTrack);
     return () => {
       stream.removeEventListener("addtrack", onAddTrack);
-      stream.getAudioTracks().forEach((t) => t.removeEventListener("unmute", tryPlay));
+      stream.getAudioTracks().forEach((t) => t.removeEventListener("unmute", onUnmute));
     };
   }, [stream, onAutoplayBlocked, onAutoplayPlaying]);
 
@@ -442,6 +445,7 @@ export default function VirtualClassroomRoom() {
   const activeScreenSharersMapRef = useRef<Map<string, { userId: string; name: string }>>(new Map());
   const autoReconnectAttemptsRef = useRef<Map<string, { count: number; lastAt: number }>>(new Map());
   const recentPeerOfferAtRef = useRef<Map<string, number>>(new Map());
+  const ignoringOfferMapRef = useRef<Map<string, boolean>>(new Map());
   const peerJoinNonceRef = useRef<Map<string, string | number>>(new Map());
   const myJoinNonceRef = useRef<string>(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   const navigateRef = useRef(navigate);
@@ -870,6 +874,20 @@ export default function VirtualClassroomRoom() {
     }
   };
 
+  // Automatically unlock classroom <audio> elements on the user's next tap/click inside the classroom
+  useEffect(() => {
+    if (!hasEnteredClassroom) return;
+    const handleUnlock = () => {
+      unlockRemoteAudioPlayback();
+    };
+    window.addEventListener("pointerdown", handleUnlock, { passive: true });
+    window.addEventListener("keydown", handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", handleUnlock);
+      window.removeEventListener("keydown", handleUnlock);
+    };
+  }, [hasEnteredClassroom]);
+
   const handlePreJoinConfirm = (result: PreJoinMediaResult) => {
     unlockRemoteAudioPlayback();
     if (result.stream) {
@@ -1009,46 +1027,48 @@ export default function VirtualClassroomRoom() {
       hasAudioTrack: Boolean(activeAudioTrack),
     });
 
-    for (const [remoteUserId, pc] of peerConnectionsRef.current.entries()) {
-      await applyAdaptiveVideoBitrate(
-        pc,
-        peerConnectionsRef.current.size,
-        sharingNow
-      );
-      await syncPeerSendersAndRenegotiate(pc, {
-        videoTrack: activeVideoTrack,
-        videoStream: activeVideoStream,
-        audioTrack: activeAudioTrack,
-        audioStream: activeAudioStream,
-        onRenegotiate: async () => {
-          if (!user || !channelRef.current || pc.connectionState === "closed") return;
-          if (makingOfferMapRef.current.get(remoteUserId)) return;
-          makingOfferMapRef.current.set(remoteUserId, true);
-          try {
-            appendWebRtcLog("negotiation_started", remoteUserId, pc, "Sender sync renegotiation");
-            await ensureBidirectionalTransceivers(pc, getCurrentLocalMediaStream(), "offer");
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            channelRef.current.send({
-              type: "broadcast",
-              event: "webrtc_offer",
-              payload: {
-                fromUserId: user.id,
-                toUserId: remoteUserId,
-                name: profileNameRef.current,
-                joinNonce: myJoinNonceRef.current,
-                sdp: offer,
-              },
-            });
-            appendWebRtcLog("offer_created", remoteUserId, pc);
-          } catch (err) {
-            console.warn(`[TutoringRoom/Webinar] Renegotiation offer failed for ${remoteUserId}:`, err);
-          } finally {
-            makingOfferMapRef.current.set(remoteUserId, false);
-          }
-        },
-      });
-    }
+    await Promise.allSettled(
+      Array.from(peerConnectionsRef.current.entries()).map(async ([remoteUserId, pc]) => {
+        await applyAdaptiveVideoBitrate(
+          pc,
+          peerConnectionsRef.current.size,
+          sharingNow
+        );
+        await syncPeerSendersAndRenegotiate(pc, {
+          videoTrack: activeVideoTrack,
+          videoStream: activeVideoStream,
+          audioTrack: activeAudioTrack,
+          audioStream: activeAudioStream,
+          onRenegotiate: async () => {
+            if (!user || !channelRef.current || pc.connectionState === "closed") return;
+            if (makingOfferMapRef.current.get(remoteUserId)) return;
+            makingOfferMapRef.current.set(remoteUserId, true);
+            try {
+              appendWebRtcLog("negotiation_started", remoteUserId, pc, "Sender sync renegotiation");
+              await ensureBidirectionalTransceivers(pc, getCurrentLocalMediaStream(), "offer");
+              const offer = await pc.createOffer();
+              await pc.setLocalDescription(offer);
+              channelRef.current.send({
+                type: "broadcast",
+                event: "webrtc_offer",
+                payload: {
+                  fromUserId: user.id,
+                  toUserId: remoteUserId,
+                  name: profileNameRef.current,
+                  joinNonce: myJoinNonceRef.current,
+                  sdp: offer,
+                },
+              });
+              appendWebRtcLog("offer_created", remoteUserId, pc);
+            } catch (err) {
+              console.warn(`[TutoringRoom/Webinar] Renegotiation offer failed for ${remoteUserId}:`, err);
+            } finally {
+              makingOfferMapRef.current.set(remoteUserId, false);
+            }
+          },
+        });
+      })
+    );
 
     // Notify peers so remote tiles refresh immediately on mute/unmute/camera/screen toggle
     if (user && channelRef.current) {
@@ -1404,6 +1424,12 @@ export default function VirtualClassroomRoom() {
             appendWebRtcLog("remote_track_received", remoteUserId, pc, `kind=${track.kind}`);
 
             const refreshRemotePeer = () => {
+              // Clone a fresh MediaStream wrapper so <RemotePeerAudio>, <RemotePeerTile>, and
+              // <StageRemoteVideo> always detect updated tracks and re-bind srcObject reliably.
+              const syncedStream = new MediaStream(
+                existingStream.getTracks().filter((t) => t.readyState === "live")
+              );
+              remoteStreamsRef.current.set(remoteUserId, syncedStream);
               setRemotePeers((prev) => {
                 const prevPeer = prev.find((p) => p.userId === remoteUserId);
                 const others = prev.filter((p) => p.userId !== remoteUserId);
@@ -1412,10 +1438,10 @@ export default function VirtualClassroomRoom() {
                   {
                     userId: remoteUserId,
                     name: remoteUserName || prevPeer?.name || "Participant",
-                    stream: existingStream,
+                    stream: syncedStream,
                     isHost: hostId === remoteUserId,
-                    hasVideo: streamHasLiveVideo(existingStream),
-                    hasAudio: existingStream.getAudioTracks().some((t) => t.enabled && t.readyState === "live"),
+                    hasVideo: streamHasLiveVideo(syncedStream),
+                    hasAudio: syncedStream.getAudioTracks().some((t) => t.enabled && t.readyState === "live"),
                     isScreenSharing: prevPeer?.isScreenSharing,
                   },
                 ];
@@ -1633,16 +1659,19 @@ export default function VirtualClassroomRoom() {
             const makingOffer = Boolean(makingOfferMapRef.current.get(payload.fromUserId));
             const offerCollision = makingOffer || pc.signalingState !== "stable";
 
-            if (offerCollision) {
-              if (!isPolite) {
-                appendWebRtcLog("offer_collision_ignored", payload.fromUserId, pc, "Impolite peer ignored colliding offer");
-                return;
-              }
+            const shouldIgnore = !isPolite && offerCollision;
+            ignoringOfferMapRef.current.set(payload.fromUserId, shouldIgnore);
+            if (shouldIgnore) {
+              appendWebRtcLog("offer_collision_ignored", payload.fromUserId, pc, "Impolite peer ignored colliding offer");
+              return;
+            }
+            if (offerCollision && isPolite) {
               await pc.setLocalDescription({ type: "rollback" } as RTCSessionDescriptionInit);
               appendWebRtcLog("offer_collision_rollback", payload.fromUserId, pc, "Polite peer rolled back cleanly");
             }
 
             await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+            ignoringOfferMapRef.current.set(payload.fromUserId, false);
             // CRITICAL: Upgrade remote-created transceivers from recvonly -> sendrecv AND attach
             // any active local tracks BEFORE createAnswer() so BOTH directions transmit simultaneously.
             await ensureBidirectionalTransceivers(pc, getCompositeLocalStream(), "answer");
@@ -1674,6 +1703,7 @@ export default function VirtualClassroomRoom() {
         })
         .on("broadcast", { event: "webrtc_ice_candidate" }, async ({ payload }) => {
           if (payload.toUserId !== userId || !payload.candidate) return;
+          if (ignoringOfferMapRef.current.get(payload.fromUserId)) return;
           const pc = peerConnectionsRef.current.get(payload.fromUserId);
           if (pc && pc.remoteDescription) {
             try {

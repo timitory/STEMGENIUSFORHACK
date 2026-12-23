@@ -51,7 +51,9 @@ export function VirtualClassPreJoin({
   const previewStreamRef = useRef<MediaStream | null>(null);
   const handedOffRef = useRef(false);
 
-  const [wantMic, setWantMic] = useState(isHost);
+  // Default microphone ON for both host & participants (matching 1:1 Tutoring Room reliability;
+  // falls back gracefully if denied/unavailable and always respects explicit user mute toggle).
+  const [wantMic, setWantMic] = useState(true);
   const [wantVideo, setWantVideo] = useState(isHost);
   const [micPermission, setMicPermission] = useState<PermState>("checking");
   const [camPermission, setCamPermission] = useState<PermState>("checking");
