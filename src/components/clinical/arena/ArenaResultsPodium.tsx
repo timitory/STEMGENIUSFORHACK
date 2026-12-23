@@ -1,19 +1,23 @@
+import { useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
   Award,
   BarChart3,
+  BookOpen,
   CheckCircle2,
   Clock,
   Download,
+  Loader2,
   Medal,
   Printer,
   RotateCcw,
   Trophy,
   XCircle,
 } from "lucide-react";
-import { exportArenaReportCsv } from "@/lib/clinicalArenaService";
+import { toast } from "sonner";
+import { exportArenaReportCsv, publishArenaToMockBank } from "@/lib/clinicalArenaService";
 import type { ArenaSessionReport } from "@/types/clinicalArena";
 
 interface ArenaResultsPodiumProps {
@@ -27,7 +31,31 @@ export function ArenaResultsPodium({
   currentUserId,
   onBackToArena,
 }: ArenaResultsPodiumProps) {
-  const { room, leaderboard, is_host, question_stats, stations, my_answers, osce_assessments, viva_assessments } = report;
+  const room = report.room;
+  const is_host = Boolean(report.is_host);
+  const leaderboard = Array.isArray(report.leaderboard) ? report.leaderboard : [];
+  const question_stats = Array.isArray(report.question_stats) ? report.question_stats : [];
+  const stations = Array.isArray(report.stations) ? report.stations : [];
+  const my_answers = Array.isArray(report.my_answers) ? report.my_answers : [];
+  const osce_assessments = Array.isArray(report.osce_assessments) ? report.osce_assessments : [];
+  const viva_assessments = Array.isArray(report.viva_assessments) ? report.viva_assessments : [];
+
+  const [publishingBank, setPublishingBank] = useState(false);
+  const [publishedBankId, setPublishedBankId] = useState<string | null>(room.template_id || null);
+
+  const handlePublishToBank = async () => {
+    setPublishingBank(true);
+    try {
+      const res = await publishArenaToMockBank(room.id);
+      setPublishedBankId(res.template_id);
+      toast.success(`"${res.title}" added to Mock Examination Centre Bank for solo & group practice!`);
+    } catch (err: any) {
+      toast.error(err.message || "Could not add quiz to Mock Examination Centre");
+    } finally {
+      setPublishingBank(false);
+    }
+  };
+
   const top3 = leaderboard.slice(0, 3);
   const myRank = leaderboard.findIndex((p) => p.user_id === currentUserId) + 1;
   const myEntry = leaderboard.find((p) => p.user_id === currentUserId);
@@ -64,6 +92,20 @@ export function ArenaResultsPodium({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {is_host && (
             <>
+              <Button
+                size="sm"
+                variant={publishedBankId ? "secondary" : "default"}
+                disabled={publishingBank || Boolean(publishedBankId)}
+                onClick={() => void handlePublishToBank()}
+                className="gap-1.5 text-xs"
+              >
+                {publishingBank ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <BookOpen className="w-3.5 h-3.5" />
+                )}
+                {publishedBankId ? "Added to Mock Exam Bank" : "Add to Mock Exam Bank"}
+              </Button>
               <Button size="sm" variant="outline" onClick={() => exportArenaReportCsv(report)} className="gap-1.5 text-xs">
                 <Download className="w-3.5 h-3.5" /> Export CSV
               </Button>

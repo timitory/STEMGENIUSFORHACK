@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Header } from "@/components/dashboard/Header";
@@ -26,6 +26,7 @@ import {
   fetchQuestionDistribution,
   hostControlArenaRoom,
   joinArenaRoom,
+  publishArenaToMockBank,
   submitArenaAnswer,
   toggleParticipantReady,
   updateParticipantConnectionStatus,
@@ -44,6 +45,7 @@ import type {
 import {
   ArrowLeft,
   BarChart3,
+  BookOpen,
   Copy,
   FileEdit,
   Loader2,
@@ -57,6 +59,44 @@ import {
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
+
+class ArenaPageErrorBoundary extends Component<
+  { onRecover: () => void; children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { onRecover: () => void; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || "Unexpected Arena rendering issue" };
+  }
+  componentDidCatch(_err: Error, _info: ErrorInfo) {
+    // Prevent full blank screen when a child transition or WebGL context throws
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="max-w-lg mx-auto p-8 text-center space-y-4">
+          <Card className="p-6 glass-card border-amber-500/40 space-y-3">
+            <h2 className="text-base font-bold text-foreground">Arena View Needs Resync</h2>
+            <p className="text-xs text-muted-foreground">{this.state.message}</p>
+            <Button
+              size="sm"
+              onClick={() => {
+                this.setState({ hasError: false, message: "" });
+                this.props.onRecover();
+              }}
+            >
+              Resync Examination State
+            </Button>
+          </Card>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const MODE_CARDS: Array<{
   mode: ArenaMode;
@@ -276,7 +316,12 @@ export default function ClinicalArenaPage() {
         ? "leaderboard"
         : "exam";
     clinicalArenaAudio.syncBackgroundMusic(room.audio_settings, stage);
-  }, [room?.phase, room?.audio_settings]);
+  }, [
+    room?.phase,
+    room?.audio_settings?.music_enabled,
+    room?.audio_settings?.music_track,
+    room?.audio_settings?.custom_music_url,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -439,13 +484,13 @@ export default function ClinicalArenaPage() {
       const key = `cd:${room.countdown_ends_at}`;
       if (phaseTriggerRef.current === key) return;
       phaseTriggerRef.current = key;
-      void handleHostAction("activate_question", { index: 0 });
+      void handleHostAction("activate_question", { question_index: 0 });
     } else if (room.phase === "transition" && room.transition_ends_at && transitionLeft <= 0) {
       const key = `tr:${room.transition_ends_at}`;
       if (phaseTriggerRef.current === key) return;
       phaseTriggerRef.current = key;
       const nextIdx = Math.min(Math.max(0, stations.length - 1), (room.current_question_index || 0) + 1);
-      void handleHostAction("activate_question", { index: nextIdx });
+      void handleHostAction("activate_question", { question_index: nextIdx });
     }
   }, [isHost, room, hostBusy, countdownLeft, transitionLeft, stations.length, handleHostAction]);
 
@@ -597,36 +642,54 @@ export default function ClinicalArenaPage() {
               }}
               busy={hostBusy}
             />
-          ) : room.phase === "completed" && report ? (
-            <ArenaResultsPodium
-              report={report}
-              currentUserId={userId}
-              onBackToArena={() => navigate("/clinical-lab/arena")}
-            />
+          ) : room.phase === "completed" ? (
+            report ? (
+              <ArenaPageErrorBoundary onRecover={() => void hydrateRoom(room.id, userId)}>
+                <ArenaResultsPodium
+                  report={report}
+                  currentUserId={userId}
+                  onBackToArena={() => navigate("/clinical-lab/arena")}
+                />
+              </ArenaPageErrorBoundary>
+            ) : (
+              <div className="max-w-lg mx-auto p-8 text-center space-y-3">
+                <Loader2 className="w-8 h-8 animate-spin text-primary mx-auto" />
+                <p className="text-sm text-muted-foreground">Compiling final Clinical Arena standings &amp; analytics...</p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void fetchArenaSessionReport(room.id).then(setReport).catch(() => {})}
+                >
+                  Retry Loading Report
+                </Button>
+              </div>
+            )
           ) : (
-            <ArenaLivePlayer
-              room={room}
-              stations={stations}
-              participants={participants}
-              currentUserId={userId}
-              isHost={isHost}
-              serverOffsetMs={serverOffsetMs}
-              myAnswers={myAnswers}
-              distribution={distribution}
-              osceAssessments={osceAssessments}
-              vivaAssessments={vivaAssessments}
-              reducedMotion={reducedMotion}
-              onToggleReducedMotion={() => setReducedMotion((v) => !v)}
-              onSubmitAnswer={handleSubmitAnswer}
-              onHostAction={handleHostAction}
-              onRefreshAssessments={() => {
-                void fetchArenaOsceAssessments(room.id).then(setOsceAssessments);
-                void fetchArenaVivaAssessments(room.id).then(setVivaAssessments);
-                void fetchArenaParticipants(room.id).then(setParticipants);
-              }}
-              onExit={() => navigate("/clinical-lab/arena")}
-              hostBusy={hostBusy}
-            />
+            <ArenaPageErrorBoundary onRecover={() => void hydrateRoom(room.id, userId)}>
+              <ArenaLivePlayer
+                room={room}
+                stations={stations}
+                participants={participants}
+                currentUserId={userId}
+                isHost={isHost}
+                serverOffsetMs={serverOffsetMs}
+                myAnswers={myAnswers}
+                distribution={distribution}
+                osceAssessments={osceAssessments}
+                vivaAssessments={vivaAssessments}
+                reducedMotion={reducedMotion}
+                onToggleReducedMotion={() => setReducedMotion((v) => !v)}
+                onSubmitAnswer={handleSubmitAnswer}
+                onHostAction={handleHostAction}
+                onRefreshAssessments={() => {
+                  void fetchArenaOsceAssessments(room.id).then(setOsceAssessments);
+                  void fetchArenaVivaAssessments(room.id).then(setVivaAssessments);
+                  void fetchArenaParticipants(room.id).then(setParticipants);
+                }}
+                onExit={() => navigate("/clinical-lab/arena")}
+                hostBusy={hostBusy}
+              />
+            </ArenaPageErrorBoundary>
           )}
         </main>
       </div>
@@ -867,6 +930,25 @@ export default function ClinicalArenaPage() {
                               {r.status === "completed" ? "View Report" : "Enter Room"}
                             </Button>
                           )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            title={r.template_id ? "Already in Mock Exam Bank" : "Add Quiz to Mock Examination Centre Bank"}
+                            disabled={Boolean(r.template_id)}
+                            onClick={async () => {
+                              try {
+                                const res = await publishArenaToMockBank(r.id);
+                                toast.success(`"${res.title}" added to Mock Examination Centre Bank!`);
+                                void loadHub();
+                              } catch (err: any) {
+                                toast.error(err.message || "Could not publish to Mock Exam Bank");
+                              }
+                            }}
+                            className="h-7 text-[11px] gap-1"
+                          >
+                            <BookOpen className="w-3 h-3" />
+                            {r.template_id ? "In Mock Bank" : "Add to Mock Bank"}
+                          </Button>
                           <Button
                             size="sm"
                             variant="ghost"

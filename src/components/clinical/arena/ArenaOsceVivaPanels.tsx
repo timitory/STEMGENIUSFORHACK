@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import { VoiceConversationBar } from "@/components/clinical/VoiceConversationBar";
 import { speakClinicalText } from "@/lib/clinicalLabService";
 import {
+  fetchArenaCandidateAnswersForHost,
   requestAiVivaAdvisory,
   requestParticipantMic,
   submitArenaOsceGrade,
@@ -78,6 +79,28 @@ export function ArenaOscePanel({
   const [criticalFail, setCriticalFail] = useState(false);
   const [examinerComments, setExaminerComments] = useState("");
   const [savingGrade, setSavingGrade] = useState(false);
+  const [candidateSubmission, setCandidateSubmission] = useState<{
+    text?: string;
+    checked_steps?: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isHost || !selectedCandidateId) {
+      setCandidateSubmission(null);
+      return;
+    }
+    let active = true;
+    void fetchArenaCandidateAnswersForHost(room.id).then((rows) => {
+      if (!active) return;
+      const match = rows.find(
+        (r) => r.user_id === selectedCandidateId && r.station_id === station.id
+      );
+      setCandidateSubmission((match?.response_payload as any) || null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isHost, room.id, station.id, selectedCandidateId, assessments.length]);
 
   useEffect(() => {
     if (!selectedCandidateId && candidates[0]) {
@@ -260,6 +283,24 @@ export function ArenaOscePanel({
                 ))
               )}
             </select>
+          </div>
+
+          <div className="p-3 rounded-lg bg-background/60 border border-border/60 text-xs space-y-1.5">
+            <strong className="text-foreground block">Candidate Submitted Clinical Notes &amp; Checklist</strong>
+            {candidateSubmission?.text ? (
+              <>
+                <p className="whitespace-pre-wrap text-foreground/90">{candidateSubmission.text}</p>
+                {Array.isArray(candidateSubmission.checked_steps) && candidateSubmission.checked_steps.length > 0 && (
+                  <p className="text-[11px] text-emerald-400">
+                    Self-checked steps: {candidateSubmission.checked_steps.length}/{rubrics.length}
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="text-muted-foreground italic">
+                Candidate has not submitted written OSCE notes yet (observe live performance &amp; grade rubric below).
+              </p>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -610,6 +651,14 @@ export function ArenaVivaPanel({
                 className="h-8 text-xs"
               >
                 Random Pick
+              </Button>
+              <Button
+                size="sm"
+                variant={room.allow_open_discussion ? "default" : "outline"}
+                onClick={() => onSetSpeaker(null, !room.allow_open_discussion)}
+                className="h-8 text-xs"
+              >
+                {room.allow_open_discussion ? "Open Mic: ON" : "Allow Open Discussion"}
               </Button>
             </div>
           </div>

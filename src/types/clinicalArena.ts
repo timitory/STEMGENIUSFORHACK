@@ -180,6 +180,9 @@ export interface ArenaStation {
   question_format: QuestionFormat | string;
   options: string[];
   pins_or_hotspots: ImagePinAnnotation[];
+  anatomy_model_key?: string | null;
+  anatomy_asset_key?: string | null;
+  sub_questions?: unknown[];
   clinical_data: Record<string, unknown>;
   max_marks: number;
   learning_objectives?: string | null;

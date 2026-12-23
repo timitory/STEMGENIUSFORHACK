@@ -303,7 +303,7 @@ export function SpecimenMediaViewer({
     touchPanStartRef.current = null;
   };
 
-  const activeMedia = media[activeAngleIdx];
+  const activeMedia = Array.isArray(media) ? media[activeAngleIdx] : undefined;
 
   useEffect(() => {
     let active = true;
@@ -330,7 +330,9 @@ export function SpecimenMediaViewer({
   }, [activeMedia?.id, activeMedia?.crop_rect?.rotation]);
 
   const effectivePins = useMemo(() => {
-    const combined = [...pins, ...(activeMedia?.annotations || [])];
+    const safePins = Array.isArray(pins) ? pins : [];
+    const safeMediaAnns = Array.isArray(activeMedia?.annotations) ? activeMedia.annotations : [];
+    const combined = [...safePins, ...safeMediaAnns];
     const seen = new Set<string>();
     return combined.filter((p) => {
       if (!p?.id || seen.has(p.id)) return false;
@@ -460,22 +462,33 @@ export function SpecimenMediaViewer({
                     }
                   />
                 )}
-                {effectivePins.map((pin) => (
-                  <button
-                    key={pin.id}
-                    type="button"
-                    onClick={() => onSelectPin?.(pin.id)}
-                    style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-                    className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full px-2 py-0.5 text-[11px] font-bold shadow border transition ${
-                      selectedPinId === pin.id
-                        ? "bg-primary text-white border-white ring-2 ring-white scale-110 z-20"
-                        : "bg-amber-400 text-slate-950 border-slate-900/40 z-10 hover:scale-105"
-                    }`}
-                  >
-                    {pin.label}
-                    {showLabels && pin.hint ? ` (${pin.hint})` : ""}
-                  </button>
-                ))}
+                {effectivePins.map((pin) => {
+                  const isTargetPin =
+                    selectedPinId === pin.id ||
+                    (typeof clinicalData?.active_pin_id === "string" && clinicalData.active_pin_id === pin.id);
+                  return (
+                    <button
+                      key={pin.id}
+                      type="button"
+                      onClick={() => onSelectPin?.(pin.id)}
+                      style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-lg border transition ${
+                        isTargetPin
+                          ? "bg-primary text-white border-white ring-4 ring-amber-400/80 scale-115 z-20"
+                          : "bg-amber-400 text-slate-950 border-slate-900/50 z-10 hover:scale-105"
+                      }`}
+                    >
+                      {isTargetPin && (
+                        <span className="absolute inset-0 rounded-full bg-amber-400/60 animate-ping pointer-events-none" />
+                      )}
+                      <MapPin className="h-3 w-3 relative z-10" />
+                      <span className="relative z-10">
+                        {pin.label}
+                        {showLabels && pin.hint ? ` (${pin.hint})` : ""}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}

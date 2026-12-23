@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -6,6 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SpecimenMediaViewer } from "@/components/clinical/SpecimenMediaViewer";
+import { Anatomy3DViewer } from "@/components/clinical/Anatomy3DViewer";
+import { resolveStationMediaUrl } from "@/lib/clinicalMediaService";
 import { ArenaDistributionChart } from "./ArenaDistributionChart";
 import { ArenaHostControlPanel } from "./ArenaHostControlPanel";
 import { ArenaOscePanel, ArenaVivaPanel } from "./ArenaOsceVivaPanels";
@@ -20,12 +22,14 @@ import type {
 } from "@/types/clinicalArena";
 import {
   AlertTriangle,
+  Bone,
   CheckCircle2,
   Clock,
   Crosshair,
   Flame,
   Loader2,
   LogOut,
+  MapPin,
   PauseCircle,
   Send,
   Sparkles,
@@ -34,6 +38,40 @@ import {
   VolumeX,
   XCircle,
 } from "lucide-react";
+
+class ArenaVisualErrorBoundary extends Component<
+  { fallbackTitle?: string; children: ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { fallbackTitle?: string; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+  componentDidCatch(_err: Error, _info: ErrorInfo) {
+    // Isolate visual / WebGL crash so live timer & answer controls never blank out
+  }
+  componentDidUpdate(prevProps: { children: ReactNode }) {
+    if (prevProps.children !== this.props.children && this.state.hasError) {
+      this.setState({ hasError: false });
+    }
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-200 flex items-center justify-between gap-2">
+          <span>{this.props.fallbackTitle || "3D/media viewport paused cleanly — tap Reload Visual."}</span>
+          <Button size="sm" variant="outline" onClick={() => this.setState({ hasError: false })} className="h-7 text-xs">
+            Reload Visual
+          </Button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 interface ArenaLivePlayerProps {
   room: ArenaRoom;
@@ -119,27 +157,54 @@ export function ArenaLivePlayer({
   const [numericDraft, setNumericDraft] = useState("");
   const [multiDraft, setMultiDraft] = useState<string[]>([]);
   const [clickCoord, setClickCoord] = useState<{ x: number; y: number } | null>(null);
+  const [selected3dStructure, setSelected3dStructure] = useState<{ id: string; name: string } | null>(null);
+  const [primaryMediaUrl, setPrimaryMediaUrl] = useState<string>("");
 
   const warnedQuestionRef = useRef<string | null>(null);
   const expiredQuestionRef = useRef<string | null>(null);
   const revealSfxRef = useRef<string | null>(null);
   const autoAdvancedRef = useRef<string | null>(null);
 
-  const currentIndex = Math.max(0, Math.min(stations.length - 1, room.current_question_index || 0));
-  const station = stations[currentIndex] || null;
+  const safeStations = Array.isArray(stations) ? stations : [];
+  const currentIndex = safeStations.length > 0
+    ? Math.max(0, Math.min(safeStations.length - 1, room.current_question_index || 0))
+    : 0;
+  const station = safeStations[currentIndex] || null;
   const myParticipant = participants.find((p) => p.user_id === currentUserId);
   const candidates = useMemo(
     () => participants.filter((p) => p.user_id !== room.host_id && !p.is_removed),
     [participants, room.host_id]
   );
 
-  // Reset local draft when active station changes
+  // Reset local draft & resolve active pin + signed image URL when station changes
   useEffect(() => {
-    setSelectedPinId(null);
+    const activePin =
+      (typeof station?.clinical_data?.active_pin_id === "string" && station.clinical_data.active_pin_id) ||
+      station?.pins_or_hotspots?.[0]?.id ||
+      null;
+    setSelectedPinId(activePin);
     setTextDraft("");
     setNumericDraft("");
     setMultiDraft([]);
     setClickCoord(null);
+    setSelected3dStructure(null);
+
+    const firstMedia = station?.media?.[0];
+    if (!firstMedia) {
+      setPrimaryMediaUrl("");
+      return;
+    }
+    let alive = true;
+    void resolveStationMediaUrl(firstMedia as any)
+      .then((url) => {
+        if (alive) setPrimaryMediaUrl(url || firstMedia.public_url || "");
+      })
+      .catch(() => {
+        if (alive) setPrimaryMediaUrl(firstMedia.public_url || "");
+      });
+    return () => {
+      alive = false;
+    };
   }, [station?.id]);
 
   // Live 250ms UI tick for smooth server-synced timer
@@ -331,7 +396,13 @@ export function ArenaLivePlayer({
     room.leaderboard_mode === "after_question" ||
     (room.leaderboard_mode === "after_station" && room.phase === "reveal");
 
-  const primaryMediaUrl = station.media?.[0]?.signed_url || station.media?.[0]?.file_url || "";
+  const is3dStation = Boolean(
+    station.anatomy_model_key ||
+      station.anatomy_asset_key ||
+      station.question_format === "anatomy_3d_pin"
+  );
+  const activePins = Array.isArray(station.pins_or_hotspots) ? station.pins_or_hotspots : [];
+  const activeMediaList = Array.isArray(station.media) ? station.media : [];
   const clockSkewWarning = Math.abs(serverOffsetMs) > 5000;
 
   return (
@@ -464,17 +535,34 @@ export function ArenaLivePlayer({
       {/* Mode-Specific Examination Workspace */}
       {room.arena_mode === "osce" ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {station.media.length > 0 && (
-            <div className="lg:col-span-5">
-              <SpecimenMediaViewer
-                media={station.media}
-                clinicalData={station.clinical_data}
-                pins={station.pins_or_hotspots}
-                showLabels={room.phase === "reveal" && room.answer_revealed}
-              />
+          {(activeMediaList.length > 0 || is3dStation) && (
+            <div className="lg:col-span-5 space-y-3">
+              {is3dStation && (
+                <ArenaVisualErrorBoundary fallbackTitle="3D model viewer encountered an error">
+                  <Anatomy3DViewer
+                    modelKey={station.anatomy_model_key || "heart"}
+                    activeAssetKeys={station.anatomy_asset_key ? [station.anatomy_asset_key] : undefined}
+                    examMode
+                    compact
+                    spotterTargetName={typeof station.clinical_data?.targetLabel === "string" ? station.clinical_data.targetLabel : null}
+                  />
+                </ArenaVisualErrorBoundary>
+              )}
+              {activeMediaList.length > 0 && (
+                <ArenaVisualErrorBoundary fallbackTitle="Specimen image viewer encountered an error">
+                  <SpecimenMediaViewer
+                    media={activeMediaList}
+                    clinicalData={station.clinical_data}
+                    pins={activePins}
+                    selectedPinId={selectedPinId}
+                    onSelectPin={setSelectedPinId}
+                    showLabels={room.phase === "reveal" && room.answer_revealed}
+                  />
+                </ArenaVisualErrorBoundary>
+              )}
             </div>
           )}
-          <div className={station.media.length > 0 ? "lg:col-span-7" : "lg:col-span-12"}>
+          <div className={activeMediaList.length > 0 || is3dStation ? "lg:col-span-7" : "lg:col-span-12"}>
             <ArenaOscePanel
               room={room}
               station={station}
@@ -494,17 +582,34 @@ export function ArenaLivePlayer({
         </div>
       ) : room.arena_mode === "viva_voce" ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {station.media.length > 0 && (
-            <div className="lg:col-span-5">
-              <SpecimenMediaViewer
-                media={station.media}
-                clinicalData={station.clinical_data}
-                pins={station.pins_or_hotspots}
-                showLabels={room.phase === "reveal" && room.answer_revealed}
-              />
+          {(activeMediaList.length > 0 || is3dStation) && (
+            <div className="lg:col-span-5 space-y-3">
+              {is3dStation && (
+                <ArenaVisualErrorBoundary fallbackTitle="3D model viewer encountered an error">
+                  <Anatomy3DViewer
+                    modelKey={station.anatomy_model_key || "heart"}
+                    activeAssetKeys={station.anatomy_asset_key ? [station.anatomy_asset_key] : undefined}
+                    examMode
+                    compact
+                    spotterTargetName={typeof station.clinical_data?.targetLabel === "string" ? station.clinical_data.targetLabel : null}
+                  />
+                </ArenaVisualErrorBoundary>
+              )}
+              {activeMediaList.length > 0 && (
+                <ArenaVisualErrorBoundary fallbackTitle="Specimen image viewer encountered an error">
+                  <SpecimenMediaViewer
+                    media={activeMediaList}
+                    clinicalData={station.clinical_data}
+                    pins={activePins}
+                    selectedPinId={selectedPinId}
+                    onSelectPin={setSelectedPinId}
+                    showLabels={room.phase === "reveal" && room.answer_revealed}
+                  />
+                </ArenaVisualErrorBoundary>
+              )}
             </div>
           )}
-          <div className={station.media.length > 0 ? "lg:col-span-7" : "lg:col-span-12"}>
+          <div className={activeMediaList.length > 0 || is3dStation ? "lg:col-span-7" : "lg:col-span-12"}>
             <ArenaVivaPanel
               room={room}
               station={station}
@@ -515,8 +620,8 @@ export function ArenaLivePlayer({
               onRefresh={onRefreshAssessments}
               onSetSpeaker={(uid, openDiscussion) =>
                 void onHostAction("set_speaker", {
-                  speaker_id: uid,
-                  allow_open_discussion: Boolean(openDiscussion),
+                  user_id: uid,
+                  open_discussion: Boolean(openDiscussion),
                 })
               }
             />
@@ -555,7 +660,39 @@ export function ArenaLivePlayer({
                 )}
               </div>
 
-              {/* Interactive Click-to-Identify Target Image OR Standard SpecimenMediaViewer */}
+              {/* Z-Anatomy 3D Model Viewer OR Click-to-Identify Target Image OR SpecimenMediaViewer */}
+              {is3dStation && (
+                <ArenaVisualErrorBoundary fallbackTitle="Z-Anatomy 3D model paused — tap Reload Visual.">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <Badge className="bg-rose-500/20 text-rose-300 border-rose-500/40 text-[10px] gap-1">
+                        <Bone className="w-3 h-3" /> Z-Anatomy Interactive 3D Specimen
+                      </Badge>
+                      {selected3dStructure && (
+                        <Badge variant="outline" className="text-[10px] border-primary/40 text-primary">
+                          Selected: {selected3dStructure.name}
+                        </Badge>
+                      )}
+                    </div>
+                    <Anatomy3DViewer
+                      modelKey={station.anatomy_model_key || "heart"}
+                      activeAssetKeys={station.anatomy_asset_key ? [station.anatomy_asset_key] : undefined}
+                      examMode
+                      compact
+                      spotterTargetName={
+                        typeof station.clinical_data?.targetLabel === "string"
+                          ? station.clinical_data.targetLabel
+                          : null
+                      }
+                      selectedStructureId={selected3dStructure?.id || null}
+                      onSelectStructure={(struct) => {
+                        setSelected3dStructure({ id: struct.id, name: struct.name });
+                      }}
+                    />
+                  </div>
+                </ArenaVisualErrorBoundary>
+              )}
+
               {station.has_click_target && primaryMediaUrl ? (
                 <div className="space-y-2">
                   <div
@@ -567,6 +704,16 @@ export function ArenaLivePlayer({
                       alt={station.title}
                       className="w-full max-h-[420px] object-contain mx-auto"
                     />
+                    {activePins.map((pin) => (
+                      <div
+                        key={pin.id}
+                        style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
+                        className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full px-2 py-0.5 text-[11px] font-bold bg-amber-400 text-slate-950 border border-slate-900/50 shadow pointer-events-none flex items-center gap-1"
+                      >
+                        <MapPin className="w-3 h-3" />
+                        {pin.label}
+                      </div>
+                    ))}
                     {clickCoord && (
                       <div
                         className="absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full border-2 border-primary bg-primary/35 shadow-lg pointer-events-none flex items-center justify-center"
@@ -598,16 +745,37 @@ export function ArenaLivePlayer({
                   </p>
                 </div>
               ) : (
-                (station.media.length > 0 || Object.keys(station.clinical_data || {}).length > 0) && (
-                  <SpecimenMediaViewer
-                    media={station.media}
-                    clinicalData={station.clinical_data}
-                    pins={station.pins_or_hotspots}
-                    selectedPinId={selectedPinId}
-                    onSelectPin={setSelectedPinId}
-                    showLabels={room.phase === "reveal" && room.answer_revealed}
-                  />
+                (activeMediaList.length > 0 || Object.keys(station.clinical_data || {}).length > 0) && (
+                  <ArenaVisualErrorBoundary fallbackTitle="Specimen viewer encountered an error">
+                    <SpecimenMediaViewer
+                      media={activeMediaList}
+                      clinicalData={station.clinical_data}
+                      pins={activePins}
+                      selectedPinId={selectedPinId}
+                      onSelectPin={setSelectedPinId}
+                      showLabels={room.phase === "reveal" && room.answer_revealed}
+                    />
+                  </ArenaVisualErrorBoundary>
                 )
+              )}
+
+              {activePins.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-muted-foreground font-semibold">Pinned Spots:</span>
+                  {activePins.map((pin) => {
+                    const isFocused = selectedPinId === pin.id || station.clinical_data?.active_pin_id === pin.id;
+                    return (
+                      <Badge
+                        key={pin.id}
+                        variant={isFocused ? "default" : "outline"}
+                        className="cursor-pointer gap-1"
+                        onClick={() => setSelectedPinId(pin.id)}
+                      >
+                        <MapPin className="w-3 h-3" /> {pin.label}
+                      </Badge>
+                    );
+                  })}
+                </div>
               )}
 
               <div className="p-3.5 rounded-xl bg-secondary/40 border border-border/50">
@@ -639,7 +807,44 @@ export function ArenaLivePlayer({
                             <>
                               <XCircle className="w-4 h-4 text-destructive" /> Incorrect
                             </>
-                          ) : (
+                          ) : is3dStation && station.question_format === "anatomy_3d_pin" ? (
+                    <div className="space-y-2.5">
+                      <div className="p-3 rounded-lg bg-secondary/40 border border-border/60 text-xs flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">
+                          Click the requested anatomical structure on the 3D Z-Anatomy model above, or type its name below:
+                        </span>
+                        {selected3dStructure && (
+                          <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shrink-0">
+                            {selected3dStructure.name}
+                          </Badge>
+                        )}
+                      </div>
+                      <Input
+                        value={textDraft}
+                        onChange={(e) => setTextDraft(e.target.value)}
+                        placeholder={
+                          selected3dStructure
+                            ? `Selected 3D mesh: ${selected3dStructure.name} (optional custom answer override)`
+                            : "Or type structure name manually..."
+                        }
+                        className="text-sm"
+                      />
+                      <Button
+                        disabled={(!selected3dStructure && !textDraft.trim()) || submitting}
+                        onClick={() =>
+                          void submitPayload({
+                            selectedStructureId: selected3dStructure?.id || textDraft.trim(),
+                            text: textDraft.trim() || selected3dStructure?.name || "",
+                            selectedLabel: selected3dStructure?.name || textDraft.trim(),
+                          })
+                        }
+                        className="w-full gap-1.5"
+                      >
+                        {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                        Lock In 3D Structure Identification
+                      </Button>
+                    </div>
+                  ) : (
                             <>
                               <CheckCircle2 className="w-4 h-4 text-primary" /> Answer Locked In
                             </>
@@ -748,6 +953,43 @@ export function ArenaLivePlayer({
                         onClick={() => void submitPayload({ numericValue: Number(numericDraft), text: numericDraft })}
                       >
                         Submit
+                      </Button>
+                    </div>
+                  ) : is3dStation && station.question_format === "anatomy_3d_pin" ? (
+                    <div className="space-y-2.5">
+                      <div className="p-3 rounded-lg bg-secondary/40 border border-border/60 text-xs flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">
+                          Click the requested anatomical structure on the 3D Z-Anatomy model above, or type its name below:
+                        </span>
+                        {selected3dStructure && (
+                          <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shrink-0">
+                            {selected3dStructure.name}
+                          </Badge>
+                        )}
+                      </div>
+                      <Input
+                        value={textDraft}
+                        onChange={(e) => setTextDraft(e.target.value)}
+                        placeholder={
+                          selected3dStructure
+                            ? `Selected 3D mesh: ${selected3dStructure.name} (optional custom answer override)`
+                            : "Or type structure name manually..."
+                        }
+                        className="text-sm"
+                      />
+                      <Button
+                        disabled={(!selected3dStructure && !textDraft.trim()) || submitting}
+                        onClick={() =>
+                          void submitPayload({
+                            selectedStructureId: selected3dStructure?.id || textDraft.trim(),
+                            text: textDraft.trim() || selected3dStructure?.name || "",
+                            selectedLabel: selected3dStructure?.name || textDraft.trim(),
+                          })
+                        }
+                        className="w-full gap-1.5"
+                      >
+                        {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                        Lock In 3D Structure Identification
                       </Button>
                     </div>
                   ) : (

@@ -240,7 +240,7 @@ export async function fetchArenaLobbyList(): Promise<{
 export async function fetchPublishedStationsCatalog(stationType?: string): Promise<ArenaStation[]> {
   let query = db
     .from("clinical_exam_stations")
-    .select("id, station_order, station_type, title, subject, topic, difficulty, duration_seconds, candidate_instructions, question_prompt, question_format, options, pins_or_hotspots, clinical_data, max_marks, learning_objectives")
+    .select("id, station_order, station_type, title, subject, topic, difficulty, duration_seconds, candidate_instructions, question_prompt, question_format, options, pins_or_hotspots, anatomy_model_key, anatomy_asset_key, sub_questions, clinical_data, max_marks, learning_objectives")
     .eq("is_published", true)
     .eq("approval_status", "approved")
     .order("subject", { ascending: true });
@@ -248,7 +248,7 @@ export async function fetchPublishedStationsCatalog(stationType?: string): Promi
   if (stationType && stationType !== "all") {
     query = query.eq("station_type", stationType);
   }
-  const { data } = await query.limit(120);
+  const { data } = await query.limit(150);
   return ((data || []) as any[]).map((r) => ({
     ...r,
     has_click_target: false,
@@ -278,6 +278,9 @@ export async function createArenaCustomStation(params: {
   imageAssetId?: string | null;
   imageUrl?: string | null;
   storagePath?: string | null;
+  anatomyModelKey?: string | null;
+  anatomyAssetKey?: string | null;
+  clinicalData?: Record<string, unknown>;
   pins?: Array<{ id: string; label: string; x: number; y: number; hint?: string }>;
   clickTarget?: ArenaClickTarget | null;
   rubrics?: Array<{
@@ -310,6 +313,9 @@ export async function createArenaCustomStation(params: {
       image_asset_id: params.imageAssetId || null,
       image_url: params.imageUrl || null,
       storage_path: params.storagePath || null,
+      anatomy_model_key: params.anatomyModelKey || null,
+      anatomy_asset_key: params.anatomyAssetKey || null,
+      clinical_data: params.clinicalData || {},
       pins_or_hotspots: params.pins || [],
       arena_click_target: params.clickTarget || null,
       rubrics: params.rubrics || [],
@@ -318,6 +324,30 @@ export async function createArenaCustomStation(params: {
   });
   if (error) throw new Error(error.message || "Could not create question station");
   return data;
+}
+
+export async function publishArenaToMockBank(
+  roomId: string,
+  title?: string,
+  description?: string
+): Promise<{ template_id: string; title: string; total_stations: number }> {
+  const { data, error } = await db.rpc("arena_publish_to_mock_bank", {
+    p_room_id: roomId,
+    p_title: title?.trim() || null,
+    p_description: description?.trim() || null,
+  });
+  if (error) throw new Error(error.message || "Could not publish quiz to Mock Examination Centre");
+  return data;
+}
+
+export async function fetchArenaCandidateAnswersForHost(
+  roomId: string
+): Promise<Array<{ user_id: string; station_id: string; response_payload: Record<string, unknown>; submitted_at?: string }>> {
+  const { data } = await db
+    .from("clinical_arena_answers")
+    .select("user_id, station_id, response_payload, created_at")
+    .eq("room_id", roomId);
+  return (data || []) as any[];
 }
 
 export async function generateArenaAiQuestions(params: {
