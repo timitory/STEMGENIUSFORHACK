@@ -81,7 +81,7 @@ export function AdminSettings() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <div className="flex justify-between"><span className="text-sm text-muted-foreground">Backend</span><span className="text-sm text-foreground">Lovable Cloud</span></div>
+            <div className="flex justify-between"><span className="text-sm text-muted-foreground">Backend</span><span className="text-sm text-foreground">Supabase</span></div>
             <div className="flex justify-between"><span className="text-sm text-muted-foreground">Storage</span><Badge className="bg-green-500/20 text-green-400 text-[10px] border-0">Connected</Badge></div>
             <div className="flex justify-between"><span className="text-sm text-muted-foreground">Auth</span><Badge className="bg-green-500/20 text-green-400 text-[10px] border-0">Active</Badge></div>
           </CardContent>

@@ -13,6 +13,7 @@ import {
 import { toast } from "sonner";
 import { getSessionDetails } from "@/lib/pastQuestionsService";
 import { PastQuestionSession, PastQuestionResponse } from "@/types/pastQuestions";
+import { MatchingTutorsPanel } from "@/components/tutors/MatchingTutorsPanel";
 
 export default function PastQuestionResults() {
   const { sessionId } = useParams<{ sessionId: string }>();
@@ -217,6 +218,19 @@ export default function PastQuestionResults() {
             </div>
           </Card>
         )}
+
+        {/* Recommended Tutors matched to exam subject & weak topics */}
+        <MatchingTutorsPanel
+          subject={session.subject}
+          topics={weakTopics.length > 0 ? weakTopics.map((w) => w.name) : Object.keys(topicStats)}
+          examBody={session.exam_types?.name}
+          heading={
+            weakTopics.length > 0
+              ? `Get Guided Help on ${weakTopics.map((w) => w.name).slice(0, 2).join(", ")}`
+              : `Master ${session.subject} with Verified Tutors`
+          }
+          subtitle="Book a targeted 1-on-1 lesson or post an open tutoring request on the exact topics you practised."
+        />
 
         {/* Question-by-Question Detailed Review */}
         <div className="space-y-4">

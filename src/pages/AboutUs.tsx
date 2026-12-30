@@ -356,7 +356,7 @@ export default function AboutUs() {
                 Leadership
               </Badge>
               <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-foreground">
-                Meet Our Amazing  Founders
+                Meet the Founders
               </h2>
               <p className="text-sm text-muted-foreground">
                 The multidisciplinary team bringing medical perspective, software engineering, and product design together to transform STEM education.

@@ -2,8 +2,8 @@ project_id = "uhqdqwqdwrttnpfhviba"
 
 [auth]
 enabled = true
-site_url = "https://uhqdqwqdwrttnpfhviba.supabase.co"
-additional_redirect_urls = ["https://uhqdqwqdwrttnpfhviba.supabase.co"]
+site_url = "https://stemgenius.tech"
+additional_redirect_urls = ["https://stemgenius.tech", "https://stemgenius.tech/**", "http://localhost:8080/**"]
 jwt_expiry = 3600
 enable_signup = true
 
@@ -49,4 +49,25 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.check-premium]
+verify_jwt = false
+
+[functions.clinical-ai-patient]
+verify_jwt = false
+
+[functions.clinical-ai-examiner]
+verify_jwt = false
+
+[functions.seller-kyc-verify]
+verify_jwt = false
+
+[functions.marketplace-webhook]
+verify_jwt = false
+
+[functions.send-marketplace-notification]
+verify_jwt = false
+
+[functions.marketplace-escrow-ops]
+verify_jwt = false
+
+[functions.marketplace-delivery-ops]
 verify_jwt = false

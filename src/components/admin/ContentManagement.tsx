@@ -48,7 +48,10 @@ export function ContentManagement({ books, reels, opportunities, onRefresh, onLo
 
   const handleApproveBook = async (book: any) => {
     try {
-      const { error } = await supabase.from("books").update({ is_approved: true }).eq("id", book.id);
+      const { error } = await supabase
+        .from("books")
+        .update({ is_approved: true, moderation_status: "approved", moderation_reason: null } as any)
+        .eq("id", book.id);
       if (error) throw error;
       onLogActivity("Approved book", "book", book.id, `Approved: ${book.title}`);
       toast.success(`"${book.title}" approved and now live on marketplace`);
@@ -60,7 +63,10 @@ export function ContentManagement({ books, reels, opportunities, onRefresh, onLo
 
   const handleRejectBook = async (book: any) => {
     try {
-      const { error } = await supabase.from("books").update({ is_approved: false }).eq("id", book.id);
+      const { error } = await supabase
+        .from("books")
+        .update({ is_approved: false, moderation_status: "rejected", moderation_reason: "Rejected via Content Management" } as any)
+        .eq("id", book.id);
       if (error) throw error;
       onLogActivity("Rejected book", "book", book.id, `Rejected: ${book.title}`);
       toast.success(`"${book.title}" has been rejected`);

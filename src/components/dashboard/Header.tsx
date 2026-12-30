@@ -16,6 +16,7 @@ import {
   Calendar,
   Brain,
   LogOut,
+  Stethoscope,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -142,6 +143,17 @@ export function Header({ userName, isPremium, onSignOut, profile }: HeaderProps)
             >
               <Brain className="w-3.5 h-3.5 text-primary" />
               <span>AI Chat</span>
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              className="hidden lg:inline-flex gap-1.5 text-foreground hover:text-emerald-400 hover:bg-emerald-500/10 h-8 px-2.5 text-xs font-semibold"
+              onClick={() => navigate("/clinical-lab")}
+              title="Clinical & Practical Lab"
+            >
+              <Stethoscope className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Clinical Lab</span>
             </Button>
           </div>
 
@@ -272,6 +284,13 @@ export function Header({ userName, isPremium, onSignOut, profile }: HeaderProps)
               >
                 <Brain className="w-4 h-4 text-primary" />
                 AI Chat
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => navigate("/clinical-lab")}
+                className="gap-2.5 text-xs font-medium cursor-pointer"
+              >
+                <Stethoscope className="w-4 h-4 text-emerald-400" />
+                Clinical &amp; Practical Lab
               </DropdownMenuItem>
 
               <DropdownMenuSeparator />

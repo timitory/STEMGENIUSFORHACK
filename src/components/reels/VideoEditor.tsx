@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import {
   Type, Music, Wand2, Sticker, Sparkles, X, Plus, Volume2, Play, Pause,
-  Loader2, Gauge, VolumeX, Check, RotateCcw
+  Loader2, Gauge, VolumeX, Check, RotateCcw, SlidersHorizontal, RotateCw, Scissors
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 
@@ -24,6 +24,9 @@ interface TextOverlay {
 
 interface VideoEditorProps {
   videoBlob: Blob;
+  initialTitle?: string;
+  initialDescription?: string;
+  sourceLabel?: string;
   onSave: () => void;
   onClose: () => void;
 }
@@ -51,15 +54,29 @@ const MUSIC_TRACKS = [
   { id: "energetic_pulse", name: "Energy Pulse (Modern Tech)" },
 ];
 
-export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) => {
+export const VideoEditor = ({
+  videoBlob,
+  initialTitle = "",
+  initialDescription = "",
+  sourceLabel,
+  onSave,
+  onClose,
+}: VideoEditorProps) => {
   const [isPlaying, setIsPlaying] = useState(false);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
+  const [title, setTitle] = useState(initialTitle);
+  const [description, setDescription] = useState(initialDescription);
   const [isUploading, setIsUploading] = useState(false);
   const [exportProgress, setExportProgress] = useState<string>("");
   
   // Editing state
   const [currentFilter, setCurrentFilter] = useState("none");
+  const [brightness, setBrightness] = useState([100]);
+  const [contrast, setContrast] = useState([100]);
+  const [saturation, setSaturation] = useState([100]);
+  const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
+  const [videoDuration, setVideoDuration] = useState(0);
+  const [trimStart, setTrimStart] = useState(0);
+  const [trimEnd, setTrimEnd] = useState(0);
   const [textOverlays, setTextOverlays] = useState<TextOverlay[]>([]);
   const [stickers, setStickers] = useState<{ id: string; emoji: string; x: number; y: number }[]>([]);
   const [volume, setVolume] = useState([100]);
@@ -182,6 +199,32 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
       });
     }
   }, [videoSrc]);
+
+  const combinedFilterCss = [
+    currentFilter !== "none" ? currentFilter : "",
+    brightness[0] !== 100 ? `brightness(${brightness[0]}%)` : "",
+    contrast[0] !== 100 ? `contrast(${contrast[0]}%)` : "",
+    saturation[0] !== 100 ? `saturate(${saturation[0]}%)` : "",
+  ]
+    .filter(Boolean)
+    .join(" ") || "none";
+
+  const handleResetAllEdits = () => {
+    setCurrentFilter("none");
+    setBrightness([100]);
+    setContrast([100]);
+    setSaturation([100]);
+    setRotation(0);
+    setTrimStart(0);
+    if (videoDuration > 0) setTrimEnd(videoDuration);
+    setTextOverlays([]);
+    setStickers([]);
+    setVolume([100]);
+    setIsMuted(false);
+    setPlaybackSpeed(1.0);
+    handleSelectMusic("none");
+    toast.success("All video edits reset to original");
+  };
 
   useEffect(() => {
     if (videoRef.current) {
@@ -314,9 +357,19 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
   };
 
   // ── Client-Side Export Pipeline (Canvas + MediaRecorder) ───────────────────
-  const renderCompositeVideo = async (): Promise<Blob> => {
+  const renderCompositeVideo = async (): Promise<{ blob: Blob; didReencode: boolean }> => {
+    const hasTrim =
+      videoDuration > 0 &&
+      (trimStart > 0.25 || (trimEnd > 0 && trimEnd < videoDuration - 0.25));
+    const hasAdjustments =
+      brightness[0] !== 100 ||
+      contrast[0] !== 100 ||
+      saturation[0] !== 100 ||
+      rotation !== 0 ||
+      hasTrim;
     const hasEdits =
       currentFilter !== "none" ||
+      hasAdjustments ||
       textOverlays.length > 0 ||
       stickers.length > 0 ||
       playbackSpeed !== 1.0 ||
@@ -324,12 +377,12 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
       volume[0] !== 100 ||
       selectedMusic !== "none";
 
-    // If no edits were applied, fast-path return the original recording blob
+    // If no visual/audio edits were applied, fast-path return the original file/recording directly
     if (!hasEdits) {
-      return videoBlob;
+      return { blob: videoBlob, didReencode: false };
     }
 
-    return new Promise(async (resolve, reject) => {
+    return new Promise(async (resolve) => {
       setExportProgress("Preparing export canvas...");
 
       const renderVideo = document.createElement("video");
@@ -343,15 +396,20 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
         renderVideo.onloadedmetadata = () => r();
       });
 
-      const width = renderVideo.videoWidth || 720;
-      const height = renderVideo.videoHeight || 1280;
+      const rawWidth = renderVideo.videoWidth || 720;
+      const rawHeight = renderVideo.videoHeight || 1280;
+      const rotated = rotation === 90 || rotation === 270;
+      const width = rotated ? rawHeight : rawWidth;
+      const height = rotated ? rawWidth : rawHeight;
+      const startAt = Math.max(0, trimStart);
+      const stopAt = trimEnd > startAt + 0.3 ? Math.min(renderVideo.duration || trimEnd, trimEnd) : (renderVideo.duration || 1);
 
       const canvas = document.createElement("canvas");
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext("2d");
       if (!ctx) {
-        resolve(videoBlob);
+        resolve({ blob: videoBlob, didReencode: false });
         return;
       }
 
@@ -414,29 +472,48 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
       recorder.onstop = () => {
         audioCtx.close().catch(() => {});
         const outputBlob = new Blob(chunks, { type: "video/webm" });
-        resolve(outputBlob);
+        resolve({ blob: outputBlob, didReencode: true });
       };
 
       recorder.onerror = (e) => {
         console.error("Recording error:", e);
-        resolve(videoBlob);
+        resolve({ blob: videoBlob, didReencode: false });
       };
 
-      // Draw loop
+      let stopped = false;
       let animId: number;
-      const drawFrame = () => {
-        if (renderVideo.ended || renderVideo.paused) return;
+      const finishRecording = () => {
+        if (stopped) return;
+        stopped = true;
+        cancelAnimationFrame(animId);
+        renderVideo.pause();
+        setExportProgress("Finalising export...");
+        setTimeout(() => {
+          if (recorder.state !== "inactive") recorder.stop();
+        }, 180);
+      };
 
-        // Apply visual filter
-        ctx.filter = currentFilter !== "none" ? currentFilter : "none";
-        ctx.drawImage(renderVideo, 0, 0, width, height);
-        ctx.filter = "none";
+      const drawFrame = () => {
+        if (stopped || renderVideo.ended || renderVideo.paused || renderVideo.currentTime >= stopAt) {
+          if (renderVideo.currentTime >= stopAt || renderVideo.ended) {
+            finishRecording();
+          }
+          return;
+        }
+
+        ctx.clearRect(0, 0, width, height);
+        ctx.save();
+        ctx.filter = combinedFilterCss;
+        ctx.translate(width / 2, height / 2);
+        ctx.rotate((rotation * Math.PI) / 180);
+        ctx.drawImage(renderVideo, -rawWidth / 2, -rawHeight / 2, rawWidth, rawHeight);
+        ctx.restore();
 
         // Draw Text Overlays
         textOverlays.forEach(overlay => {
           const px = (overlay.x / 100) * width;
           const py = (overlay.y / 100) * height;
-          const scale = width / 400; // responsive scale
+          const scale = width / 400;
           ctx.font = `bold ${Math.round(overlay.fontSize * scale)}px ${overlay.fontFamily}`;
           ctx.fillStyle = overlay.color;
           ctx.textAlign = "center";
@@ -462,9 +539,10 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
           ctx.fillText(sticker.emoji, px, py);
         });
 
+        const totalRange = Math.max(0.5, stopAt - startAt);
         const progressPercent = Math.min(
           99,
-          Math.round((renderVideo.currentTime / (renderVideo.duration || 1)) * 100)
+          Math.max(1, Math.round(((renderVideo.currentTime - startAt) / totalRange) * 100))
         );
         setExportProgress(`Rendering effects (${progressPercent}%)...`);
 
@@ -472,15 +550,18 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
       };
 
       recorder.start(100);
-      renderVideo.currentTime = 0;
-      await renderVideo.play();
-      drawFrame();
-
-      renderVideo.onended = () => {
-        cancelAnimationFrame(animId);
-        setExportProgress("Finalising export...");
-        setTimeout(() => recorder.stop(), 200);
+      renderVideo.currentTime = startAt;
+      renderVideo.onseeked = async () => {
+        renderVideo.onseeked = null;
+        await renderVideo.play();
+        drawFrame();
       };
+      if (startAt === 0) {
+        renderVideo.onseeked = null;
+        await renderVideo.play();
+        drawFrame();
+      }
+      renderVideo.onended = finishRecording;
     });
   };
 
@@ -493,14 +574,19 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
     stopProceduralMusic();
 
     try {
-      // 1. Render all effects, overlays, filters, and audio into final media blob
-      const exportedBlob = await renderCompositeVideo();
+      // 1. Render all effects, overlays, filters, trim, rotation, and audio into final media blob
+      const { blob: exportedBlob, didReencode } = await renderCompositeVideo();
 
       setExportProgress("Uploading Reel to library...");
-      const fileName = `${user.id}/${Date.now()}.webm`;
+      const originalFileName = (videoBlob as File).name || "";
+      const origExt = originalFileName.includes(".") ? originalFileName.split(".").pop()?.toLowerCase() : "";
+      const fileExt = didReencode ? "webm" : (origExt || "mp4");
+      const contentType = didReencode ? "video/webm" : (videoBlob.type || "video/mp4");
+      const fileName = `${user.id}/${Date.now()}.${fileExt}`;
+
       const { error: uploadError } = await supabase.storage
         .from("reels")
-        .upload(fileName, exportedBlob, { contentType: "video/webm", upsert: true });
+        .upload(fileName, exportedBlob, { contentType, upsert: true });
 
       if (uploadError) throw uploadError;
 
@@ -532,16 +618,19 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
   return (
     <Dialog open onOpenChange={() => { stopProceduralMusic(); onClose(); }}>
       <DialogContent className="max-w-4xl max-h-[95vh] overflow-y-auto bg-card border-border p-0">
-        <div className="p-4 border-b border-border/50">
+        <div className="p-4 border-b border-border/50 flex flex-wrap items-center justify-between gap-2">
           <DialogHeader>
             <DialogTitle className="text-base font-bold flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-primary" />
-              STEM Reels Studio — Video Editor
+              STEM Reels Studio — Video Editor {sourceLabel ? `(${sourceLabel})` : ""}
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Add filters, captions, stickers, speed effects and music. All edits are permanently exported to the published video.
+              Trim, rotate, adjust brightness/contrast/saturation, apply filters, add captions, stickers, music &amp; speed before publishing.
             </DialogDescription>
           </DialogHeader>
+          <Button type="button" variant="ghost" size="sm" className="text-xs gap-1" onClick={handleResetAllEdits}>
+            <RotateCcw className="w-3.5 h-3.5" /> Reset Edits
+          </Button>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-0">
@@ -553,11 +642,26 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
             <video
               ref={videoRef}
               src={videoSrc || undefined}
-              className="w-full h-full object-cover cursor-pointer"
-              style={{ filter: currentFilter }}
+              className="w-full h-full object-contain cursor-pointer transition-transform"
+              style={{
+                filter: combinedFilterCss,
+                transform: `rotate(${rotation}deg)`,
+              }}
               loop
               playsInline
               preload="auto"
+              onLoadedMetadata={(e) => {
+                const dur = e.currentTarget.duration;
+                if (dur && isFinite(dur)) {
+                  setVideoDuration(dur);
+                  setTrimEnd((prev) => (prev > 0 ? prev : Math.round(dur * 10) / 10));
+                }
+              }}
+              onTimeUpdate={(e) => {
+                if (trimEnd > trimStart + 0.3 && e.currentTarget.currentTime >= trimEnd) {
+                  e.currentTarget.currentTime = trimStart;
+                }
+              }}
               onLoadedData={() => setVideoLoaded(true)}
               onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
@@ -654,12 +758,13 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
           {/* Editor Tools */}
           <div className="p-4 space-y-4 max-h-[65vh] overflow-y-auto">
             <Tabs defaultValue="filters" className="w-full">
-              <TabsList className="grid grid-cols-5 w-full h-9 bg-secondary">
-                <TabsTrigger value="filters" className="text-xs h-7 gap-1"><Wand2 className="w-3 h-3" /> Filters</TabsTrigger>
-                <TabsTrigger value="text" className="text-xs h-7 gap-1"><Type className="w-3 h-3" /> Text</TabsTrigger>
-                <TabsTrigger value="stickers" className="text-xs h-7 gap-1"><Sticker className="w-3 h-3" /> Stickers</TabsTrigger>
-                <TabsTrigger value="music" className="text-xs h-7 gap-1"><Music className="w-3 h-3" /> Music</TabsTrigger>
-                <TabsTrigger value="speed" className="text-xs h-7 gap-1"><Gauge className="w-3 h-3" /> Speed</TabsTrigger>
+              <TabsList className="grid grid-cols-6 w-full h-9 bg-secondary">
+                <TabsTrigger value="filters" className="text-[11px] h-7 gap-1 px-1"><Wand2 className="w-3 h-3" /> Filters</TabsTrigger>
+                <TabsTrigger value="adjust" className="text-[11px] h-7 gap-1 px-1"><SlidersHorizontal className="w-3 h-3" /> Adjust</TabsTrigger>
+                <TabsTrigger value="text" className="text-[11px] h-7 gap-1 px-1"><Type className="w-3 h-3" /> Text</TabsTrigger>
+                <TabsTrigger value="stickers" className="text-[11px] h-7 gap-1 px-1"><Sticker className="w-3 h-3" /> Stickers</TabsTrigger>
+                <TabsTrigger value="music" className="text-[11px] h-7 gap-1 px-1"><Music className="w-3 h-3" /> Music</TabsTrigger>
+                <TabsTrigger value="speed" className="text-[11px] h-7 gap-1 px-1"><Gauge className="w-3 h-3" /> Speed</TabsTrigger>
               </TabsList>
 
               {/* Filters Tab */}
@@ -679,6 +784,78 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
                     </button>
                   ))}
                 </div>
+              </TabsContent>
+
+              {/* Adjust & Trim Tab */}
+              <TabsContent value="adjust" className="mt-3 space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold">Orientation ({rotation}°)</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs gap-1.5"
+                    onClick={() => setRotation((r) => (((r + 90) % 360) as 0 | 90 | 180 | 270))}
+                  >
+                    <RotateCw className="w-3.5 h-3.5" /> Rotate 90°
+                  </Button>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-[11px] text-muted-foreground">
+                    <span>Brightness</span><span>{brightness[0]}%</span>
+                  </div>
+                  <Slider value={brightness} onValueChange={setBrightness} min={50} max={150} step={5} />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-[11px] text-muted-foreground">
+                    <span>Contrast</span><span>{contrast[0]}%</span>
+                  </div>
+                  <Slider value={contrast} onValueChange={setContrast} min={50} max={150} step={5} />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-[11px] text-muted-foreground">
+                    <span>Saturation</span><span>{saturation[0]}%</span>
+                  </div>
+                  <Slider value={saturation} onValueChange={setSaturation} min={0} max={200} step={5} />
+                </div>
+
+                {videoDuration > 1 && (
+                  <div className="space-y-2 pt-2 border-t border-border/40">
+                    <div className="flex items-center justify-between text-xs font-semibold">
+                      <span className="flex items-center gap-1.5"><Scissors className="w-3.5 h-3.5 text-primary" /> Trim Clip</span>
+                      <span className="text-[11px] font-mono text-muted-foreground">
+                        {trimStart.toFixed(1)}s – {(trimEnd || videoDuration).toFixed(1)}s
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[10px] text-muted-foreground">Start Time ({trimStart.toFixed(1)}s)</span>
+                      <Slider
+                        value={[trimStart]}
+                        onValueChange={([v]) => {
+                          const clamped = Math.min(v, Math.max(0, (trimEnd || videoDuration) - 0.5));
+                          setTrimStart(clamped);
+                          if (videoRef.current) videoRef.current.currentTime = clamped;
+                        }}
+                        min={0}
+                        max={Math.max(0.5, videoDuration - 0.5)}
+                        step={0.1}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[10px] text-muted-foreground">End Time ({(trimEnd || videoDuration).toFixed(1)}s)</span>
+                      <Slider
+                        value={[trimEnd || videoDuration]}
+                        onValueChange={([v]) => setTrimEnd(Math.max(v, trimStart + 0.5))}
+                        min={Math.min(videoDuration, trimStart + 0.5)}
+                        max={videoDuration}
+                        step={0.1}
+                      />
+                    </div>
+                  </div>
+                )}
               </TabsContent>
 
               {/* Text Tab */}
@@ -815,12 +992,12 @@ export const VideoEditor = ({ videoBlob, onSave, onClose }: VideoEditorProps) =>
                 className="h-9 text-xs bg-secondary border-border/50"
               />
               <Textarea
-                placeholder="Description & hashtags (optional)..."
+                placeholder="Full video explanation, formulas, key takeaways & hashtags..."
                 value={description}
                 onChange={e => setDescription(e.target.value)}
                 onKeyDown={e => e.stopPropagation()}
-                rows={2}
-                className="text-xs bg-secondary border-border/50 resize-none"
+                rows={4}
+                className="text-xs bg-secondary border-border/50 resize-y"
               />
               <Button
                 onClick={handleUpload}

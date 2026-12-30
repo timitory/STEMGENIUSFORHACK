@@ -12,6 +12,16 @@ import { z } from "zod";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
+const getAppOrigin = () => {
+  if (typeof window !== "undefined") {
+    const { hostname, origin } = window.location;
+    if (hostname === "localhost" || hostname === "127.0.0.1") {
+      return origin;
+    }
+  }
+  return "https://stemgenius.tech";
+};
+
 const authSchema = z.object({
   email: z.string().email({ message: "Invalid email address" }),
   password: z.string().min(6, { message: "Password must be at least 6 characters" }),
@@ -37,6 +47,11 @@ export default function Auth() {
       ? rawReturnUrl
       : '/dashboard';
   const [showEmailConfirmation, setShowEmailConfirmation] = useState(false);
+  const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState("");
+  const [unconfirmedLoginEmail, setUnconfirmedLoginEmail] = useState("");
+  const [existingAccountEmail, setExistingAccountEmail] = useState("");
+  const [activeTab, setActiveTab] = useState<"signin" | "signup">("signin");
+  const [isResendingConfirmation, setIsResendingConfirmation] = useState(false);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [resetEmail, setResetEmail] = useState("");
   const [formData, setFormData] = useState({
@@ -49,84 +64,159 @@ export default function Auth() {
   });
 
   useEffect(() => {
-    // Handle email confirmation
-    if (searchParams.get('confirmed') === 'true') {
-      toast.success("Email confirmed successfully! You can now sign in.");
-      navigate('/auth', { replace: true });
-    }
-
-    // Handle password reset redirect
-    if (searchParams.get('reset') === 'true') {
-      navigate('/reset-password', { replace: true });
-    }
-
-    // Handle OAuth callback
     const handleAuthCallback = async () => {
-      // Supabase returns OAuth tokens in the URL hash (/#access_token=...).
-      // We need to parse that URL and restore the session.
-      const { data: urlData, error: urlError } = await supabase.auth.getSessionFromUrl();
+      try {
+        const urlErrorDesc = searchParams.get("error_description");
+        if (urlErrorDesc) {
+          toast.error(urlErrorDesc);
+        }
 
-      if (urlError) {
-        // If it isn't an OAuth callback URL, ignore and fall back to existing session.
-        console.debug('supabase.getSessionFromUrl (not a callback URL):', urlError.message || urlError);
-      }
-
-      const session = urlData?.session ?? (await supabase.auth.getSession()).data.session;
-
-      if (session) {
-        // User is signed in via OAuth, create/update profile
-        const { data: existingProfile } = await supabase
-          .from('profiles')
-          .select('id')
-          .eq('id', session.user.id)
-          .single();
-
-        if (!existingProfile) {
-          // Create new profile for OAuth user
-          const { error: profileError } = await supabase
-            .from('profiles')
-            .insert({
-              id: session.user.id,
-              name: session.user.user_metadata?.full_name || session.user.user_metadata?.name || 'User',
-              email_confirmed: true, // OAuth users are pre-verified
-            });
-
-          if (profileError) {
-            console.error('Profile creation error:', profileError);
+        // Handle PKCE code (?code=...) from OAuth, email confirmation, or recovery
+        const code = searchParams.get("code");
+        if (code) {
+          const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
+          if (exchangeError) {
+            console.debug("Auth code exchange notice:", exchangeError.message);
           }
         }
 
-        toast.success("Successfully signed in!");
-        navigate(safeReturnUrl, { replace: true });
+        // Handle token_hash links (?token_hash=...&type=...)
+        const tokenHash = searchParams.get("token_hash");
+        const otpType = searchParams.get("type") as
+          | "signup"
+          | "recovery"
+          | "invite"
+          | "magiclink"
+          | "email_change"
+          | "email"
+          | null;
+        if (tokenHash && otpType) {
+          const { error: otpError } = await supabase.auth.verifyOtp({
+            token_hash: tokenHash,
+            type: otpType,
+          });
+          if (otpError) {
+            toast.error(otpError.message || "Verification link is invalid or expired.");
+          } else if (otpType === "recovery") {
+            navigate("/reset-password", { replace: true });
+            return;
+          }
+        }
+
+        // Handle password reset redirect
+        if (searchParams.get("reset") === "true" || otpType === "recovery") {
+          navigate("/reset-password", { replace: true });
+          return;
+        }
+
+        const { data: { session } } = await supabase.auth.getSession();
+
+        if (session?.user) {
+          const { data: existingProfile } = await supabase
+            .from("profiles")
+            .select("id")
+            .eq("id", session.user.id)
+            .maybeSingle();
+
+          if (!existingProfile) {
+            const { error: profileError } = await supabase.from("profiles").upsert(
+              {
+                id: session.user.id,
+                name:
+                  session.user.user_metadata?.full_name ||
+                  session.user.user_metadata?.name ||
+                  "User",
+                email_confirmed: true,
+              },
+              { onConflict: "id" }
+            );
+            if (profileError) {
+              console.error("Profile creation error:", profileError);
+            }
+          } else if (searchParams.get("confirmed") === "true") {
+            await supabase
+              .from("profiles")
+              .update({ email_confirmed: true })
+              .eq("id", session.user.id);
+          }
+
+          toast.success(
+            searchParams.get("confirmed") === "true"
+              ? "Email confirmed! Welcome to STEM Genius."
+              : "Successfully signed in!"
+          );
+          navigate(safeReturnUrl, { replace: true });
+          return;
+        }
+
+        if (searchParams.get("confirmed") === "true") {
+          toast.success("Email confirmed successfully! You can now sign in.");
+          navigate("/auth", { replace: true });
+        }
+      } catch (err) {
+        console.error("Auth callback error:", err);
       }
     };
 
     handleAuthCallback();
 
     // Listen for auth state changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (event === 'SIGNED_IN' && session) {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") {
+        navigate("/reset-password", { replace: true });
+        return;
+      }
+      if (event === "SIGNED_IN" && session) {
         navigate(safeReturnUrl, { replace: true });
       }
     });
 
     return () => subscription.unsubscribe();
-  }, [searchParams, navigate]);
+  }, [searchParams, navigate, safeReturnUrl]);
+
+  const handleResendConfirmation = async (targetEmail: string) => {
+    const cleanEmail = targetEmail.trim().toLowerCase();
+    if (!cleanEmail) return;
+    setIsResendingConfirmation(true);
+    try {
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email: cleanEmail,
+        options: {
+          emailRedirectTo: `${getAppOrigin()}/auth?confirmed=true`,
+        },
+      });
+      if (error) throw error;
+      toast.success(`Confirmation email re-sent to ${cleanEmail}. Check your inbox and spam folder.`);
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : "Failed to resend confirmation email");
+    } finally {
+      setIsResendingConfirmation(false);
+    }
+  };
 
   const handleSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
 
     try {
-      const validatedData = signupSchema.parse(formData);
+      const cleanEmail = formData.email.trim().toLowerCase();
+      const validatedData = signupSchema.parse({
+        ...formData,
+        email: cleanEmail,
+        name: formData.name.trim(),
+        phone: formData.phone.trim(),
+        address: formData.address.trim(),
+      });
 
       const { data, error } = await supabase.auth.signUp({
         email: validatedData.email,
         password: validatedData.password,
         options: {
-          emailRedirectTo: `${window.location.origin}/auth?confirmed=true`,
+          emailRedirectTo: `${getAppOrigin()}/auth?confirmed=true`,
           data: {
             name: validatedData.name,
+            full_name: validatedData.name,
             phone: validatedData.phone,
             gender: validatedData.gender,
             address: validatedData.address,
@@ -136,27 +226,52 @@ export default function Auth() {
 
       if (error) throw error;
 
-      // Create profile record
-      if (data.user) {
-        const { error: profileError } = await supabase
-          .from('profiles')
-          .insert({
-            id: data.user.id,
-            name: validatedData.name,
-            phone: validatedData.phone,
-            gender: validatedData.gender,
-            address: validatedData.address,
-            email_confirmed: false,
-          });
-
-        if (profileError) {
-          console.error('Profile creation error:', profileError);
-          // Don't throw here as the user account was created successfully
-        }
+      // Supabase returns identities: [] when an account already exists (e.g. Google OAuth or prior email signup)
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        setExistingAccountEmail(validatedData.email);
+        setResetEmail(validatedData.email);
+        setActiveTab("signin");
+        toast.error(
+          "An account with this email already exists (such as a Google Sign-In account). Sign in with Google or set a password via Forgot Password."
+        );
+        return;
       }
 
+      if (data.session && data.user) {
+        const { error: profileError } = await supabase
+          .from("profiles")
+          .upsert(
+            {
+              id: data.user.id,
+              name: validatedData.name,
+              phone: validatedData.phone,
+              gender: validatedData.gender,
+              address: validatedData.address,
+              email_confirmed: true,
+            },
+            { onConflict: "id" }
+          );
+
+        if (profileError) {
+          console.error("Profile upsert error:", profileError);
+        }
+
+        toast.success("Account created! Welcome to STEM Genius.");
+        navigate(safeReturnUrl, { replace: true });
+        return;
+      }
+
+      setPendingConfirmationEmail(validatedData.email);
       setShowEmailConfirmation(true);
-      setFormData({ email: "", password: "", name: "", phone: "", gender: "", address: "" });
+      setActiveTab("signin");
+      setFormData({
+        email: validatedData.email,
+        password: "",
+        name: "",
+        phone: "",
+        gender: "",
+        address: "",
+      });
     } catch (error: unknown) {
       if (error instanceof z.ZodError) {
         toast.error(error.errors[0].message);
@@ -173,10 +288,12 @@ export default function Auth() {
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
+    setUnconfirmedLoginEmail("");
 
     try {
+      const cleanEmail = formData.email.trim().toLowerCase();
       const validatedData = authSchema.parse({
-        email: formData.email,
+        email: cleanEmail,
         password: formData.password,
       });
 
@@ -185,9 +302,23 @@ export default function Auth() {
         password: validatedData.password,
       });
 
-      if (error) throw error;
+      if (error) {
+        const msg = error.message.toLowerCase();
+        if (msg.includes("email not confirmed")) {
+          setUnconfirmedLoginEmail(validatedData.email);
+          toast.error("Your email is not confirmed yet. Click 'Resend Confirmation Email' below.");
+          return;
+        }
+        if (msg.includes("invalid login credentials")) {
+          toast.error(
+            "Invalid email or password. If you signed up with Google before, use 'Continue with Google' or click 'Forgot password?' to set a password."
+          );
+          return;
+        }
+        throw error;
+      }
 
-      navigate("/dashboard");
+      navigate(safeReturnUrl, { replace: true });
     } catch (error: unknown) {
       if (error instanceof z.ZodError) {
         toast.error(error.errors[0].message);
@@ -205,10 +336,9 @@ export default function Auth() {
     try {
       setIsLoading(true);
       const { error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
+        provider: "google",
         options: {
-          // Ensure this matches the route in this component that handles the OAuth redirect.
-          redirectTo: `${window.location.origin}/auth`,
+          redirectTo: `${getAppOrigin()}/auth`,
         },
       });
 
@@ -228,14 +358,16 @@ export default function Auth() {
     setIsLoading(true);
 
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(resetEmail, {
-        redirectTo: `${window.location.origin}/reset-password`,
+      const cleanEmail = resetEmail.trim().toLowerCase();
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: `${getAppOrigin()}/reset-password`,
       });
 
       if (error) throw error;
 
-      toast.success("Password reset link sent! Check your email.");
+      toast.success("Password reset / setup link sent! Check your inbox.");
       setShowForgotPassword(false);
+      setExistingAccountEmail("");
       setResetEmail("");
     } catch (error: unknown) {
       if (error instanceof Error) {
@@ -251,7 +383,7 @@ export default function Auth() {
   return (
     <AuthLayout>
       <Card className="p-6">
-        <Tabs defaultValue="signin" className="w-full">
+        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "signin" | "signup")} className="w-full">
           <TabsList className="grid w-full grid-cols-2 mb-6">
             <TabsTrigger value="signin">Sign In</TabsTrigger>
             <TabsTrigger value="signup">Sign Up</TabsTrigger>
@@ -325,11 +457,51 @@ export default function Auth() {
                   type="button"
                   variant="link"
                   className="px-0 text-sm"
-                  onClick={() => setShowForgotPassword(true)}
+                  onClick={() => {
+                    if (formData.email.trim()) setResetEmail(formData.email.trim().toLowerCase());
+                    setShowForgotPassword(true);
+                  }}
                 >
                   Forgot password?
                 </Button>
               </div>
+              {unconfirmedLoginEmail && (
+                <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-2">
+                  <p className="font-medium text-foreground">
+                    Email not confirmed for <span className="font-semibold">{unconfirmedLoginEmail}</span>.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="w-full"
+                    disabled={isResendingConfirmation}
+                    onClick={() => handleResendConfirmation(unconfirmedLoginEmail)}
+                  >
+                    {isResendingConfirmation ? "Resending..." : "Resend Confirmation Email"}
+                  </Button>
+                </div>
+              )}
+              {existingAccountEmail && (
+                <div className="rounded-md border border-primary/40 bg-primary/5 p-3 text-xs space-y-2">
+                  <p className="text-foreground">
+                    An account already exists for <strong>{existingAccountEmail}</strong> (for example via Google Sign-In).
+                    Continue with Google above, or click below to send a password setup link.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => {
+                      setResetEmail(existingAccountEmail);
+                      setShowForgotPassword(true);
+                    }}
+                  >
+                    Set / Reset Password via Email
+                  </Button>
+                </div>
+              )}
               <Button type="submit" className="w-full" disabled={isLoading}>
                 {isLoading ? "Signing in..." : "Sign In"}
               </Button>
@@ -470,29 +642,35 @@ export default function Auth() {
           <DialogHeader>
             <DialogTitle>Check Your Email</DialogTitle>
             <DialogDescription>
-              We've sent you a confirmation email. Please check your inbox and click the confirmation link to activate your account.
+              We've sent a confirmation email to{" "}
+              <span className="font-semibold text-foreground">{pendingConfirmationEmail || "your inbox"}</span>.
+              Click the confirmation link to activate your account before signing in.
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-4">
             <p className="text-sm text-muted-foreground">
-              Didn't receive the email? Check your spam folder or try signing up again.
+              Didn't receive the email? Check your spam folder or resend the confirmation email below.
             </p>
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                onClick={() => setShowEmailConfirmation(false)}
-                className="flex-1"
-              >
-                Back to Sign In
-              </Button>
+            <div className="flex flex-col sm:flex-row gap-2">
+              {pendingConfirmationEmail && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isResendingConfirmation}
+                  onClick={() => handleResendConfirmation(pendingConfirmationEmail)}
+                  className="flex-1"
+                >
+                  {isResendingConfirmation ? "Resending..." : "Resend Email"}
+                </Button>
+              )}
               <Button
                 onClick={() => {
                   setShowEmailConfirmation(false);
-                  navigate("/auth");
+                  setActiveTab("signin");
                 }}
                 className="flex-1"
               >
-                Go to Login
+                Go to Sign In
               </Button>
             </div>
           </div>

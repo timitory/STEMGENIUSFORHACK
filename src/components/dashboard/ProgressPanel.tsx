@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { TrendingUp, Trophy, Loader2, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useNavigate } from "react-router-dom";
@@ -34,35 +34,79 @@ export function ProgressPanel({ progress: propProgress, rank: propRank, totalStu
   );
   const [rank, setRank] = useState<number>(propRank || 0);
   const [totalStudents, setTotalStudents] = useState<number>(propTotalStudents || 0);
-  const [quizStats, setQuizStats] = useState({ total: 0, streak: 0 });
+  const [quizStats, setQuizStats] = useState({ total: 0, streak: 0, points: 0 });
   const [isLoading, setIsLoading] = useState(!propProgress);
 
-  useEffect(() => { fetchUserProgress(); }, []);
+  useEffect(() => {
+    if (propProgress && typeof propProgress === "object") {
+      setProgress({
+        math: Number((propProgress as any).math) || 0,
+        science: Number((propProgress as any).science) || 0,
+        technology: Number((propProgress as any).technology) || 0,
+        engineering: Number((propProgress as any).engineering) || 0,
+      });
+    }
+    if (typeof propRank === "number" && propRank > 0) {
+      setRank(propRank);
+    }
+    if (typeof propTotalStudents === "number" && propTotalStudents > 0) {
+      setTotalStudents(propTotalStudents);
+    }
+  }, [propProgress, propRank, propTotalStudents]);
 
-  const fetchUserProgress = async () => {
+  const fetchUserProgress = useCallback(async () => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setIsLoading(false); return; }
       const [profileRes, leaderboardRes, countRes] = await Promise.all([
-        supabase.from("profiles").select("progress, rank").eq("id", user.id).maybeSingle(),
+        supabase.from("profiles").select("progress, rank, total_students").eq("id", user.id).maybeSingle(),
         supabase.from("leaderboard_scores").select("total_quizzes, current_streak, best_streak, total_score").eq("user_id", user.id).maybeSingle(),
         supabase.from("leaderboard_scores").select("*", { count: "exact", head: true }),
       ]);
       if (profileRes.data) {
         const p = profileRes.data.progress as any || {};
         setProgress({ math: Number(p.math) || 0, science: Number(p.science) || 0, technology: Number(p.technology) || 0, engineering: Number(p.engineering) || 0 });
-        setRank(profileRes.data.rank || 0);
+        if ((profileRes.data.rank || 0) > 0) {
+          setRank(profileRes.data.rank || 0);
+        }
       }
       if (leaderboardRes.data) {
-        setQuizStats({ total: leaderboardRes.data.total_quizzes || 0, streak: leaderboardRes.data.best_streak || leaderboardRes.data.current_streak || 0 });
+        const myScore = leaderboardRes.data.total_score || 0;
+        const { count: higherCount } = await supabase
+          .from("leaderboard_scores")
+          .select("*", { count: "exact", head: true })
+          .gt("total_score", myScore);
+        if (typeof higherCount === "number") {
+          setRank(higherCount + 1);
+        }
+        setQuizStats({
+          total: leaderboardRes.data.total_quizzes || 0,
+          streak: leaderboardRes.data.best_streak || leaderboardRes.data.current_streak || 0,
+          points: myScore,
+        });
       }
-      setTotalStudents(countRes.count || 0);
+      const activeRanked = countRes.count || 0;
+      setTotalStudents(activeRanked > 0 ? activeRanked : (profileRes.data?.total_students || 0));
     } catch (error) {
       console.error("Error fetching progress:", error);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchUserProgress();
+    const handleFocus = () => { fetchUserProgress(); };
+    const handleVisible = () => {
+      if (document.visibilityState === "visible") fetchUserProgress();
+    };
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisible);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisible);
+    };
+  }, [fetchUserProgress]);
 
   if (isLoading) {
     return (
@@ -166,14 +210,18 @@ export function ProgressPanel({ progress: propProgress, rank: propRank, totalStu
       </div>
 
       {/* Quick Stats Mini - Glass */}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-3 gap-2">
         <div className="p-3 rounded-xl glass-card text-center group hover:scale-[1.02] transition-transform">
-          <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">Quizzes</p>
-          <p className="text-2xl font-extrabold text-foreground">{quizStats.total}</p>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">Activities</p>
+          <p className="text-xl font-extrabold text-foreground">{quizStats.total}</p>
         </div>
         <div className="p-3 rounded-xl glass-card text-center group hover:scale-[1.02] transition-transform">
-          <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">Best Streak</p>
-          <p className="text-2xl font-extrabold text-foreground">{quizStats.streak}</p>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">Points</p>
+          <p className="text-xl font-extrabold text-primary">{quizStats.points.toLocaleString()}</p>
+        </div>
+        <div className="p-3 rounded-xl glass-card text-center group hover:scale-[1.02] transition-transform">
+          <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">Streak</p>
+          <p className="text-xl font-extrabold text-foreground">{quizStats.streak}</p>
         </div>
       </div>
     </div>

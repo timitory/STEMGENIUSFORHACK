@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import dashboardHeroImg from "@/assets/dashboard-hero-main.jpg";
 import challengesBgImg from "@/assets/dashboard-challenges-bg.jpg";
@@ -12,7 +12,7 @@ import { PremiumBanner } from "@/components/dashboard/PremiumBanner";
 import { AIDialog } from "@/components/dashboard/AIDialog";
 import { 
   Calculator, Beaker, Cpu, Brain, Mic, Lightbulb, BookOpen, Video, FileText, Atom, GraduationCap, PlayCircle, Briefcase,
-  Rocket, Flame, Target, Zap, Trophy, Plus, Users, Radio, Sparkles
+  Rocket, Flame, Target, Zap, Trophy, Plus, Users, Radio, Sparkles, Stethoscope
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -25,7 +25,7 @@ export default function Index() {
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
   const [aiDialogType, setAiDialogType] = useState<"homework" | "tutor">("tutor");
   const [aiDialogTitle, setAiDialogTitle] = useState("");
-  const [stats, setStats] = useState({ quizzes: 0, streak: 0 });
+  const [stats, setStats] = useState({ quizzes: 0, streak: 0, liveRank: 0, totalRanked: 0 });
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
@@ -39,22 +39,39 @@ export default function Index() {
     return () => subscription.unsubscribe();
   }, [navigate]);
 
-  useEffect(() => { if (user) loadProfile(); }, [user]);
-
-  const loadProfile = async () => {
+  const loadProfile = useCallback(async () => {
+    if (!user) return;
     try {
-      const [profileRes, leaderboardRes, roleRes] = await Promise.all([
+      const [profileRes, leaderboardRes, rankedCountRes, roleRes] = await Promise.all([
         supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
-        supabase.from("leaderboard_scores").select("total_quizzes, current_streak, best_streak").eq("user_id", user.id).maybeSingle(),
+        supabase.from("leaderboard_scores").select("total_quizzes, current_streak, best_streak, total_score").eq("user_id", user.id).maybeSingle(),
+        supabase.from("leaderboard_scores").select("*", { count: "exact", head: true }),
         supabase.from("user_roles").select("role").eq("user_id", user.id),
       ]);
       if (profileRes.error) throw profileRes.error;
       setProfile(profileRes.data);
+      let computedRank = profileRes.data?.rank || 0;
       if (leaderboardRes.data) {
+        const myScore = leaderboardRes.data.total_score || 0;
+        const { count: higherCount } = await supabase
+          .from("leaderboard_scores")
+          .select("*", { count: "exact", head: true })
+          .gt("total_score", myScore);
+        if (typeof higherCount === "number") {
+          computedRank = higherCount + 1;
+        }
         setStats({
           quizzes: leaderboardRes.data.total_quizzes || 0,
           streak: leaderboardRes.data.best_streak || leaderboardRes.data.current_streak || 0,
+          liveRank: computedRank,
+          totalRanked: rankedCountRes.count || profileRes.data?.total_students || 0,
         });
+      } else {
+        setStats((prev) => ({
+          ...prev,
+          liveRank: computedRank,
+          totalRanked: rankedCountRes.count || profileRes.data?.total_students || 0,
+        }));
       }
       // Check if user is admin
       const adminRole = roleRes.data?.find((r: any) => r.role === 'admin');
@@ -65,7 +82,22 @@ export default function Index() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    loadProfile();
+    const handleFocus = () => { loadProfile(); };
+    const handleVisible = () => {
+      if (document.visibilityState === "visible") loadProfile();
+    };
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisible);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisible);
+    };
+  }, [user, loadProfile]);
 
   const handleSignOut = async () => { await supabase.auth.signOut(); navigate("/"); };
 
@@ -138,6 +170,7 @@ export default function Index() {
   }
 
   const features = [
+    { title: "Clinical & Practical Lab", description: "Medical Steeplechase, OSCEs, AI Patients, 3D Anatomy & Viva Voce", icon: <Stethoscope className="w-5 h-5" />, badge: "Medical Lab", path: "/clinical-lab", color: "from-emerald-500/25 to-primary/15" },
     { title: "Past Questions Hub", description: "JAMB, WAEC, NECO & University CBT exam preparation", icon: <GraduationCap className="w-5 h-5" />, badge: "Exams", path: "/past-questions", color: "from-primary/25 to-accent/10" },
     { title: "Tutor Marketplace", description: "Book 1-on-1 and group lessons with verified Nigerian educators", icon: <Users className="w-5 h-5" />, badge: "Live Tutors", path: "/tutors", color: "from-accent/25 to-primary/10" },
     { title: "Live Virtual Classes", description: "Interactive 1,000+ seat webinars, live Q&A & recorded masterclasses", icon: <Radio className="w-5 h-5" />, badge: "Webinars", path: "/virtual-classes", color: "from-destructive/25 to-primary/10" },
@@ -145,7 +178,7 @@ export default function Index() {
     { title: "AI Homework Helper", description: "Snap photos and get step-by-step solutions in any language", icon: <Brain className="w-5 h-5" />, badge: "AI Powered", path: "/ai-homework-helper", color: "from-primary/20 to-primary/5" },
     { title: "Voice STEM Tutor", description: "Ask questions and get voice explanations", icon: <Mic className="w-5 h-5" />, badge: "Voice AI", path: "/voice-stem-tutor", color: "from-chart-3/20 to-chart-3/5" },
     { title: "Challenge Arena", description: "Compete in quizzes and earn rewards", icon: <Lightbulb className="w-5 h-5" />, badge: "Win Prizes", path: "/stem-challenge-arena", color: "from-accent/20 to-accent/5" },
-    { title: "AR STEM Labs", description: "Virtual experiments with AR technology", icon: <Atom className="w-5 h-5" />, badge: "AR Tech", path: "/ar-stem-labs", color: "from-chart-4/20 to-chart-4/5" },
+    // { title: "AR STEM Labs", description: "Virtual experiments with AR technology", icon: <Atom className="w-5 h-5" />, badge: "AR Tech", path: "/ar-stem-labs", color: "from-chart-4/20 to-chart-4/5" },
     { title: "Story Mode", description: "Learn through interactive African stories", icon: <BookOpen className="w-5 h-5" />, badge: "Cultural", path: "/stem-story-mode", color: "from-chart-5/20 to-chart-5/5" },
     { title: "Career Coach", description: "Get personalized STEM career guidance", icon: <GraduationCap className="w-5 h-5" />, badge: "AI Guidance", path: "/ai-career-coach", color: "from-primary/20 to-chart-2/5" },
     { title: "Marketplace", description: "Buy and sell educational content", icon: <FileText className="w-5 h-5" />, badge: "Earn Money", path: "/marketplace", color: "from-chart-2/20 to-chart-2/5" },
@@ -155,7 +188,8 @@ export default function Index() {
   ];
 
   const quickActions = [
-    { label: "Past Questions", icon: <GraduationCap className="w-4 h-4" />, path: "/past-questions", accent: true },
+    { label: "Clinical Lab", icon: <Stethoscope className="w-4 h-4" />, path: "/clinical-lab", accent: true },
+    { label: "Past Questions", icon: <GraduationCap className="w-4 h-4" />, path: "/past-questions", accent: false },
     { label: "Find Tutor", icon: <Users className="w-4 h-4" />, path: "/tutors", accent: false },
     { label: "Live Classes", icon: <Radio className="w-4 h-4" />, path: "/virtual-classes", accent: false },
     { label: "AI Chat", icon: <Brain className="w-4 h-4" />, path: "/ai-chat", accent: false },
@@ -228,7 +262,7 @@ export default function Index() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Sidebar */}
             <div className="lg:col-span-3">
-              <ProgressPanel progress={profile.progress} rank={profile.rank} totalStudents={profile.total_students} />
+              <ProgressPanel progress={profile.progress} rank={stats.liveRank || profile.rank} totalStudents={stats.totalRanked || profile.total_students} />
             </div>
 
             {/* Main Content */}
@@ -237,7 +271,7 @@ export default function Index() {
               {/* Quick Stats - Glassmorphism cards */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3">
                 {[
-                  { label: "Global Rank", value: profile.rank > 0 ? `#${profile.rank}` : "—", icon: <Target className="w-3.5 h-3.5 sm:w-4 sm:h-4" />, glow: "glow-primary" },
+                  { label: "Global Rank", value: (stats.liveRank || profile.rank) > 0 ? `#${stats.liveRank || profile.rank}` : "—", icon: <Target className="w-3.5 h-3.5 sm:w-4 sm:h-4" />, glow: "glow-primary" },
                   { label: "Quizzes Done", value: String(stats.quizzes), icon: <Zap className="w-3.5 h-3.5 sm:w-4 sm:h-4" />, glow: "" },
                   { label: "Day Streak", value: `${stats.streak}`, icon: <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4" />, glow: stats.streak > 0 ? "glow-accent" : "" },
                   { label: "Status", value: profile.is_premium ? "Premium" : "Free", icon: <Rocket className="w-3.5 h-3.5 sm:w-4 sm:h-4" />, glow: profile.is_premium ? "glow-accent" : "" },

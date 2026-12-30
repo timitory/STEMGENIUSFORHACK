@@ -838,7 +838,7 @@ export default function ARStemLabs() {
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={() => navigate("/")}
+                onClick={() => navigate("/dashboard")}
               >
                 <ArrowLeft className="w-5 h-5" />
               </Button>
