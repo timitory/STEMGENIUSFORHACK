@@ -34,10 +34,77 @@ import {
   Crown,
   Search,
   MoreVertical,
+  Highlighter,
+  PenTool,
+  Underline,
+  StickyNote,
+  Bookmark,
+  Eraser,
+  MousePointer,
+  Volume2,
+  Calculator,
+  Video,
+  ExternalLink,
 } from "lucide-react";
+
+function getYouTubeEmbedUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (host.includes("youtu.be")) {
+      const id = parsed.pathname.replace(/^\//, "").split("/")[0];
+      return id ? `https://www.youtube.com/embed/${id}` : null;
+    }
+    if (host.includes("youtube.com")) {
+      const v = parsed.searchParams.get("v");
+      if (v) return `https://www.youtube.com/embed/${v}`;
+      if (parsed.pathname.includes("/embed/")) return rawUrl;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function getFileExtension(pathOrUrl: string): string {
+  const clean = pathOrUrl.split("?")[0].split("#")[0].toLowerCase();
+  const ext = clean.split(".").pop() || "";
+  return ext;
+}
 import { PastQuestionCollection } from "@/types/pastQuestions";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import { PptxSlideCanvas } from "@/components/pastQuestions/PptxSlideCanvas";
+import {
+  createSlideDeckDocumentAdapter,
+  parsePowerPointDeck,
+  type ParsedSlideDeck,
+} from "@/lib/pptxSlideEngine";
+import {
+  ANNOTATION_COLORS,
+  PdfAnnotationLayer,
+} from "@/components/pdf/PdfAnnotationLayer";
+import {
+  PdfAIAssistantPanel,
+  type SelectedTextContext,
+} from "@/components/pdf/PdfAIAssistantPanel";
+import { PdfAudioReaderBar } from "@/components/pdf/PdfAudioReaderBar";
+import { ScientificCalculator } from "@/components/quiz/ScientificCalculator";
+import { VideoRecommendationsPanel } from "@/components/library/VideoRecommendationsPanel";
+import {
+  createPdfAnnotation,
+  deletePdfAnnotation,
+  detectPdfByteSize,
+  fetchPdfAnnotations,
+  getReadingProgress,
+  MAX_FULL_AI_PDF_BYTES,
+  saveReadingProgress,
+  updatePdfAnnotation,
+  type AnnotationTool,
+  type AnnotationType,
+  type PdfAnnotationRecord,
+  type PdfResourceType,
+} from "@/lib/pdfReadingService";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -51,6 +118,7 @@ interface PDFDocumentReaderProps {
   onStartInteractivePractice?: (collection: PastQuestionCollection) => void;
   initialDocType?: "question" | "answers" | "marking_scheme";
   isPremium?: boolean;
+  resourceType?: PdfResourceType;
 }
 
 interface PdfPageCanvasProps {
@@ -61,10 +129,25 @@ interface PdfPageCanvasProps {
   rotation: number;
   isMobile: boolean;
   registerPageRef: (pageNum: number, el: HTMLDivElement | null) => void;
+  activeTool: AnnotationTool;
+  activeColor: string;
+  annotations: PdfAnnotationRecord[];
+  onCreateAnnotation: (params: {
+    pageNumber: number;
+    annotationType: AnnotationType;
+    color: string;
+    payload: PdfAnnotationRecord["payload"];
+  }) => Promise<void>;
+  onUpdateAnnotation: (
+    id: string,
+    updates: { color?: string; payload?: PdfAnnotationRecord["payload"] }
+  ) => Promise<void>;
+  onDeleteAnnotation: (id: string) => Promise<void>;
+  onAskAIWithSelection: (selectedText: string, pageNumber: number) => void;
 }
 
 /**
- * Renders an individual PDF page onto a high-DPI canvas lazily when near the viewport.
+ * Renders an individual PDF page onto a high-DPI canvas + PDF.js TextLayer + personal Annotation overlay.
  */
 function PdfPageCanvas({
   pdfDoc,
@@ -74,9 +157,17 @@ function PdfPageCanvas({
   rotation,
   isMobile,
   registerPageRef,
+  activeTool,
+  activeColor,
+  annotations,
+  onCreateAnnotation,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
+  onAskAIWithSelection,
 }: PdfPageCanvasProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
   const renderTaskRef = useRef<PDFRenderTask | null>(null);
   const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
   const [rendering, setRendering] = useState(false);
@@ -159,6 +250,19 @@ function PdfPageCanvas({
         renderTaskRef.current = task;
         await task.promise;
         renderTaskRef.current = null;
+
+        // Render selectable PDF.js TextLayer aligned cleanly with the scaled viewport
+        if (!cancelled && textLayerRef.current) {
+          const textContainer = textLayerRef.current;
+          textContainer.innerHTML = "";
+          textContainer.style.setProperty("--total-scale-factor", String(displayScale));
+          const textLayer = new pdfjsLib.TextLayer({
+            textContentSource: page.streamTextContent(),
+            container: textContainer,
+            viewport: displayViewport,
+          });
+          await textLayer.render();
+        }
       } catch (err) {
         const errName = (err as { name?: string } | null)?.name;
         if (errName !== "RenderingCancelledException") {
@@ -202,6 +306,21 @@ function PdfPageCanvas({
           </div>
         )}
         <canvas ref={canvasRef} className="block bg-white" />
+        <div ref={textLayerRef} className="textLayer" />
+        {dimensions && (
+          <PdfAnnotationLayer
+            pageNumber={pageNumber}
+            width={dimensions.width}
+            height={dimensions.height}
+            activeTool={activeTool}
+            activeColor={activeColor}
+            annotations={annotations}
+            onCreateAnnotation={onCreateAnnotation}
+            onUpdateAnnotation={onUpdateAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
+            onAskAIWithSelection={onAskAIWithSelection}
+          />
+        )}
       </div>
       <span className="mt-1.5 text-[10px] font-mono text-muted-foreground/80">
         Page {pageNumber}
@@ -221,6 +340,7 @@ export function PDFDocumentReader({
   onStartInteractivePractice,
   initialDocType = "question",
   isPremium = false,
+  resourceType = "collection",
 }: PDFDocumentReaderProps) {
   const [zoomLevel, setZoomLevel] = useState(100);
   const [rotation, setRotation] = useState(0);
@@ -242,6 +362,23 @@ export function PDFDocumentReader({
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  // Study Suite States (AI Assistant, Annotations, Progress, Audio TTS, Calculator, Videos)
+  const [userId, setUserId] = useState<string>("");
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [videosPanelOpen, setVideosPanelOpen] = useState(false);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [annotBarOpen, setAnnotBarOpen] = useState(false);
+  const [activeTool, setActiveTool] = useState<AnnotationTool>("select");
+  const [activeColor, setActiveColor] = useState<string>(ANNOTATION_COLORS[0].hex);
+  const [annotations, setAnnotations] = useState<PdfAnnotationRecord[]>([]);
+  const [selectedTextCtx, setSelectedTextCtx] = useState<SelectedTextContext | null>(null);
+  const [pdfSizeMB, setPdfSizeMB] = useState<number | null>(null);
+  const [isLargePdf, setIsLargePdf] = useState(false);
+  const [mediaKind, setMediaKind] = useState<"pdf" | "presentation" | "youtube">("pdf");
+  const [slideDeck, setSlideDeck] = useState<ParsedSlideDeck | null>(null);
+  const restoredForDocRef = useRef<string>("");
+
   // Document text search
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -252,6 +389,23 @@ export function PDFDocumentReader({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const pinchStartRef = useRef<{ dist: number; startZoom: number } | null>(null);
+
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      if (data.user?.id) setUserId(data.user.id);
+    });
+  }, []);
+
+  // Recalculate PDF viewport width when side panel toggles
+  useEffect(() => {
+    if (!isOpen || !scrollContainerRef.current) return;
+    const timer = setTimeout(() => {
+      if (scrollContainerRef.current) {
+        setContainerWidth(scrollContainerRef.current.clientWidth);
+      }
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [isOpen, aiPanelOpen, videosPanelOpen, totalPages, mediaKind]);
 
   // Sync mobile & viewport width + lock body scroll while open
   useEffect(() => {
@@ -341,12 +495,16 @@ export function PDFDocumentReader({
     return () => el.removeEventListener("wheel", onWheel);
   }, [isOpen, pdfDoc]);
 
-  // Fetch PDF bytes or signed URL whenever collection / doc type changes
+  // Fetch PDF/PPTX bytes or signed URL whenever collection / doc type changes
   useEffect(() => {
     if (!collection || !isOpen) {
       setPdfBytes(null);
       setDirectUrl("");
       setPdfDoc(null);
+      setSlideDeck((prev) => {
+        prev?.cleanup();
+        return null;
+      });
       setPdfError(null);
       setIsLoadingPdf(false);
       setCurrentPage(1);
@@ -356,11 +514,16 @@ export function PDFDocumentReader({
     }
 
     let isMounted = true;
+    let localDeck: ParsedSlideDeck | null = null;
 
     async function loadDocument() {
       setIsLoadingPdf(true);
       setPdfError(null);
       setPdfDoc(null);
+      setSlideDeck((prev) => {
+        prev?.cleanup();
+        return null;
+      });
       setPdfBytes(null);
       setDirectUrl("");
       setCurrentPage(1);
@@ -368,7 +531,12 @@ export function PDFDocumentReader({
       setPageInput("1");
 
       try {
-        let rawPath = collection!.document_url;
+        const renderedPdfUrl = (collection as PastQuestionCollection & { rendered_pdf_url?: string | null })
+          .rendered_pdf_url;
+        let rawPath =
+          activeDocType === "question" && renderedPdfUrl
+            ? renderedPdfUrl
+            : collection!.document_url;
         if (activeDocType === "answers") {
           rawPath = collection!.answers_document_url || "";
         } else if (activeDocType === "marking_scheme") {
@@ -378,7 +546,7 @@ export function PDFDocumentReader({
         if (!rawPath || !rawPath.trim()) {
           throw new Error(
             activeDocType === "question"
-              ? "No PDF question file was attached to this collection yet."
+              ? "No document file was attached to this resource yet."
               : `No separate ${activeDocType.replace("_", " ")} document was attached by the compiler.`
           );
         }
@@ -407,6 +575,33 @@ export function PDFDocumentReader({
 
         if (isMounted) setDirectUrl(resolvedDownloadUrl);
 
+        // Detect YouTube video lectures stored in Past Question Library
+        const ytEmbed = getYouTubeEmbedUrl(resolvedDownloadUrl);
+        if (ytEmbed) {
+          if (isMounted) {
+            setMediaKind("youtube");
+            setPdfDoc(null);
+            setTotalPages(0);
+          }
+          if (userId && collection?.id) {
+            void saveReadingProgress({
+              userId,
+              resourceType,
+              resourceId: collection.id,
+              docType: activeDocType,
+              resourceTitle: collection.title,
+              resourceSubtitle: collection.compiler_name,
+              subject: collection.subject,
+              coverImageUrl: collection.cover_image_url,
+              documentUrl: collection.document_url,
+              lastPage: 1,
+              totalPages: 1,
+              scrollOffsetRatio: 0,
+            });
+          }
+          return;
+        }
+
         let bytes: Uint8Array | null = null;
         try {
           const response = await fetch(resolvedDownloadUrl);
@@ -416,7 +611,7 @@ export function PDFDocumentReader({
           const buffer = await response.arrayBuffer();
           bytes = new Uint8Array(buffer);
         } catch (fetchErr) {
-          console.warn("Direct fetch failed, attempting PDF.js URL load:", fetchErr);
+          console.warn("Direct fetch failed, attempting URL load:", fetchErr);
         }
 
         if (!isMounted) return;
@@ -425,21 +620,63 @@ export function PDFDocumentReader({
           setPdfBytes(bytes);
         }
 
+        const ext = getFileExtension(rawPath);
+        const isPresentation =
+          ext === "pptx" ||
+          ext === "ppt" ||
+          (!(activeDocType === "question" && renderedPdfUrl) &&
+            ext !== "pdf" &&
+            collection!.supported_formats?.some((f) => ["PPTX", "PPT"].includes(f.toUpperCase())));
+
+        if (isPresentation) {
+          if (!bytes) {
+            throw new Error("Could not download PowerPoint file bytes for rendering.");
+          }
+          localDeck = await parsePowerPointDeck(bytes);
+          if (!isMounted) {
+            localDeck.cleanup();
+            return;
+          }
+          const adapterDoc = createSlideDeckDocumentAdapter(localDeck);
+          const byteCount = bytes.byteLength;
+          const sizeMb = byteCount / (1024 * 1024);
+          const largeFlag = byteCount > MAX_FULL_AI_PDF_BYTES;
+
+          setMediaKind("presentation");
+          setSlideDeck(localDeck);
+          setPdfSizeMB(sizeMb);
+          setIsLargePdf(largeFlag);
+          setPdfDoc(adapterDoc);
+          setTotalPages(localDeck.slides.length);
+          setCurrentPage(1);
+          setPageInput("1");
+          return;
+        }
+
+        if (isMounted) setMediaKind("pdf");
+
         const loadingTask = pdfjsLib.getDocument(
           bytes ? { data: bytes.slice() } : { url: resolvedDownloadUrl }
         );
         const loadedDoc = await loadingTask.promise;
 
+        // Measure file size for 50 MB AI indexing threshold
+        const byteCount = await detectPdfByteSize(bytes, resolvedDownloadUrl);
+        const sizeMb = byteCount ? byteCount / (1024 * 1024) : null;
+        const largeFlag = Boolean(byteCount && byteCount > MAX_FULL_AI_PDF_BYTES);
+
         if (isMounted) {
+          setPdfSizeMB(sizeMb);
+          setIsLargePdf(largeFlag);
           setPdfDoc(loadedDoc);
           setTotalPages(loadedDoc.numPages);
           setCurrentPage(1);
           setPageInput("1");
         }
       } catch (err) {
-        console.error("STEM Genius PDF reader load error:", err);
+        console.error("STEM Genius document reader load error:", err);
         if (isMounted) {
-          const msg = err instanceof Error ? err.message : "Failed to load PDF document.";
+          const msg = err instanceof Error ? err.message : "Failed to load document.";
           setPdfError(msg);
         }
       } finally {
@@ -453,6 +690,7 @@ export function PDFDocumentReader({
 
     return () => {
       isMounted = false;
+      localDeck?.cleanup();
     };
   }, [collection, isOpen, activeDocType]);
 
@@ -486,6 +724,186 @@ export function PDFDocumentReader({
     root.addEventListener("scroll", handleScroll, { passive: true });
     return () => root.removeEventListener("scroll", handleScroll);
   }, [pdfDoc, totalPages, currentPage]);
+
+  // Load personal private annotations & restore reading progress when document loads
+  useEffect(() => {
+    if (!isOpen || !userId || !collection?.id || !pdfDoc || totalPages === 0) return;
+
+    fetchPdfAnnotations({
+      userId,
+      resourceType,
+      resourceId: collection.id,
+      docType: activeDocType,
+    }).then(setAnnotations);
+
+    const docKey = `${collection.id}:${activeDocType}`;
+    if (restoredForDocRef.current === docKey) return;
+    restoredForDocRef.current = docKey;
+
+    getReadingProgress({
+      userId,
+      resourceType,
+      resourceId: collection.id,
+      docType: activeDocType,
+    }).then((prog) => {
+      if (prog && prog.last_page > 1 && prog.last_page <= totalPages) {
+        setTimeout(() => {
+          const el = pageElementsRef.current.get(prog.last_page);
+          if (el) {
+            el.scrollIntoView({ behavior: "auto", block: "start" });
+            setCurrentPage(prog.last_page);
+            setPageInput(String(prog.last_page));
+            toast.info(`Resumed at Page ${prog.last_page} of ${totalPages}`);
+          } else if (prog.scroll_offset_ratio > 0 && scrollContainerRef.current) {
+            const sc = scrollContainerRef.current;
+            sc.scrollTop = prog.scroll_offset_ratio * Math.max(0, sc.scrollHeight - sc.clientHeight);
+          }
+        }, 260);
+      } else {
+        // Record initial open immediately so Recent Reads always reflects opened PDFs
+        void saveReadingProgress({
+          userId,
+          resourceType,
+          resourceId: collection.id,
+          docType: activeDocType,
+          resourceTitle: collection.title,
+          resourceSubtitle: collection.compiler_name,
+          subject: collection.subject,
+          coverImageUrl: collection.cover_image_url,
+          documentUrl: collection.document_url,
+          lastPage: 1,
+          totalPages,
+          scrollOffsetRatio: 0,
+        });
+      }
+    });
+  }, [isOpen, userId, collection?.id, activeDocType, resourceType, pdfDoc, totalPages]);
+
+  // Auto-save reading progress immediately when closing or switching page
+  const flushReadingProgress = useCallback(() => {
+    if (!userId || !collection?.id || !pdfDoc || totalPages === 0) return;
+    const el = scrollContainerRef.current;
+    const maxScroll = el ? Math.max(1, el.scrollHeight - el.clientHeight) : 1;
+    const offsetRatio = el ? Math.min(1, Math.max(0, el.scrollTop / maxScroll)) : 0;
+
+    void saveReadingProgress({
+      userId,
+      resourceType,
+      resourceId: collection.id,
+      docType: activeDocType,
+      resourceTitle: collection.title,
+      resourceSubtitle: collection.compiler_name,
+      subject: collection.subject,
+      coverImageUrl: collection.cover_image_url,
+      documentUrl: collection.document_url,
+      lastPage: currentPage,
+      totalPages,
+      scrollOffsetRatio: offsetRatio,
+    });
+  }, [userId, collection, resourceType, activeDocType, pdfDoc, currentPage, totalPages]);
+
+  useEffect(() => {
+    if (!isOpen || !userId || !collection?.id || !pdfDoc || totalPages === 0) return;
+    const timer = setTimeout(flushReadingProgress, 350);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [isOpen, userId, collection?.id, pdfDoc, currentPage, totalPages, flushReadingProgress]);
+
+  const handleCloseReader = useCallback(() => {
+    flushReadingProgress();
+    onClose();
+  }, [flushReadingProgress, onClose]);
+
+  const captureCurrentPageImage = useCallback(async (pageNumber: number): Promise<string | null> => {
+    const pageWrapper = pageElementsRef.current.get(pageNumber);
+    const canvas = pageWrapper?.querySelector("canvas");
+    if (canvas && mediaKind === "pdf") {
+      try {
+        return canvas.toDataURL("image/png");
+      } catch {
+        return null;
+      }
+    }
+    const slide = slideDeck?.slides[pageNumber - 1];
+    if (slide) {
+      try {
+        const off = document.createElement("canvas");
+        off.width = 960;
+        off.height = 540;
+        const ctx = off.getContext("2d");
+        if (!ctx) return null;
+        ctx.fillStyle = slide.backgroundHex || "#FFFFFF";
+        ctx.fillRect(0, 0, off.width, off.height);
+        ctx.fillStyle = "#0F172A";
+        ctx.font = "bold 20px sans-serif";
+        const lines = (slide.plainText || `Slide ${pageNumber}`).split("\n").slice(0, 14);
+        lines.forEach((ln, idx) => {
+          ctx.fillText(ln.slice(0, 90), 40, 60 + idx * 32);
+          ctx.font = "16px sans-serif";
+        });
+        return off.toDataURL("image/png");
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }, [mediaKind, slideDeck]);
+
+  const handleCreateAnnotation = async (params: {
+    pageNumber: number;
+    annotationType: AnnotationType;
+    color: string;
+    payload: PdfAnnotationRecord["payload"];
+  }) => {
+    if (!userId || !collection?.id) {
+      toast.error("Please sign in to save personal annotations.");
+      return;
+    }
+    try {
+      const saved = await createPdfAnnotation({
+        userId,
+        resourceType,
+        resourceId: collection.id,
+        docType: activeDocType,
+        ...params,
+      });
+      setAnnotations((prev) => [...prev, saved]);
+    } catch (err: any) {
+      toast.error(err?.message || "Could not save annotation.");
+    }
+  };
+
+  const handleUpdateAnnotation = async (
+    id: string,
+    updates: { color?: string; payload?: PdfAnnotationRecord["payload"] }
+  ) => {
+    try {
+      await updatePdfAnnotation(id, updates);
+      setAnnotations((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, ...updates } : a))
+      );
+      toast.success("Annotation updated.");
+    } catch (err: any) {
+      toast.error(err?.message || "Could not update annotation.");
+    }
+  };
+
+  const handleDeleteAnnotation = async (id: string) => {
+    try {
+      await deletePdfAnnotation(id);
+      setAnnotations((prev) => prev.filter((a) => a.id !== id));
+      toast.success("Annotation removed.");
+    } catch (err: any) {
+      toast.error(err?.message || "Could not remove annotation.");
+    }
+  };
+
+  const handleAskAIWithSelection = (selectedText: string, pageNumber: number) => {
+    setSelectedTextCtx({ text: selectedText, pageNumber });
+    setVideosPanelOpen(false);
+    setAiPanelOpen(true);
+  };
 
   const registerPageRef = useCallback((pageNum: number, el: HTMLDivElement | null) => {
     if (el) {
@@ -580,21 +998,31 @@ export function PDFDocumentReader({
         return;
       }
 
-      const blob = new Blob([bytesToSave], { type: "application/pdf" });
+      const ext =
+        mediaKind === "presentation"
+          ? slideDeck?.sourceFormat || getFileExtension(collection.document_url || "slides.pptx") || "pptx"
+          : "pdf";
+      const mime =
+        ext === "pptx"
+          ? "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+          : ext === "ppt"
+            ? "application/vnd.ms-powerpoint"
+            : "application/pdf";
+      const blob = new Blob([bytesToSave], { type: mime });
       const blobUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
       const safeTitle = (collection.title || "stem-genius-paper")
         .replace(/[^a-zA-Z0-9._-]+/g, "_")
         .slice(0, 60);
       link.href = blobUrl;
-      link.download = `${safeTitle}_${activeDocType}.pdf`;
+      link.download = `${safeTitle}_${activeDocType}.${ext}`;
       document.body.appendChild(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
-      toast.success("PDF downloaded to your device!");
+      toast.success(`${ext.toUpperCase()} downloaded to your device!`);
     } catch {
-      toast.error("Could not download PDF file.");
+      toast.error("Could not download file.");
     }
   };
 
@@ -643,7 +1071,7 @@ export function PDFDocumentReader({
       onContextMenu={(e) => {
         if (!isPremium) e.preventDefault();
       }}
-      className="fixed inset-0 z-[60] w-screen h-[100dvh] flex flex-col bg-background text-foreground overflow-hidden select-none"
+      className="fixed inset-0 z-[60] w-screen h-[100dvh] flex flex-col bg-background text-foreground overflow-hidden"
     >
       {/* STEM GENIUS PDF READER HEADER */}
       <header className="min-h-13 sm:h-15 px-2.5 sm:px-5 py-1.5 border-b border-border/60 bg-card/95 backdrop-blur-md flex items-center justify-between gap-2 shrink-0">
@@ -751,6 +1179,68 @@ export function PDFDocumentReader({
 
           {/* Desktop Extra Toolbar Controls */}
           <div className="hidden md:flex items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant={aiPanelOpen ? "default" : "outline"}
+              onClick={() => {
+                setAiPanelOpen((v) => !v);
+                setVideosPanelOpen(false);
+              }}
+              className="h-8 px-2.5 text-xs gap-1 border-primary/40"
+              title="AI Study Assistant"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>AI Assistant</span>
+            </Button>
+
+            <Button
+              type="button"
+              size="icon"
+              variant={annotBarOpen ? "secondary" : "ghost"}
+              onClick={() => setAnnotBarOpen((v) => !v)}
+              className="h-8 w-8"
+              title="Personal Highlight & Annotation Tools"
+            >
+              <Highlighter className="w-4 h-4" />
+            </Button>
+
+            <Button
+              type="button"
+              size="icon"
+              variant={audioOpen ? "secondary" : "ghost"}
+              onClick={() => setAudioOpen((v) => !v)}
+              className="h-8 w-8"
+              title="Audio Reading (Text-to-Speech)"
+            >
+              <Volume2 className="w-4 h-4" />
+            </Button>
+
+            <Button
+              type="button"
+              size="icon"
+              variant={calcOpen ? "secondary" : "ghost"}
+              onClick={() => setCalcOpen((v) => !v)}
+              className="h-8 w-8"
+              title="Scientific Calculator"
+            >
+              <Calculator className="w-4 h-4" />
+            </Button>
+
+            <Button
+              type="button"
+              size="icon"
+              variant={videosPanelOpen ? "secondary" : "ghost"}
+              onClick={() => {
+                setVideosPanelOpen((v) => !v);
+                setAiPanelOpen(false);
+              }}
+              className="h-8 w-8"
+              title="Recommended Explanation Videos"
+            >
+              <Video className="w-4 h-4" />
+            </Button>
+
             <Button
               type="button"
               size="icon"
@@ -861,7 +1351,40 @@ export function PDFDocumentReader({
                   <MoreVertical className="w-4 h-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56 z-[70]">
+              <DropdownMenuContent align="end" className="w-60 z-[70]">
+                <DropdownMenuItem
+                  onClick={() => {
+                    setAiPanelOpen((v) => !v);
+                    setVideosPanelOpen(false);
+                  }}
+                  className="gap-2 text-xs font-semibold text-primary"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {aiPanelOpen ? "Hide AI Assistant" : "Open AI Assistant"}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setAnnotBarOpen((v) => !v)} className="gap-2 text-xs">
+                  <Highlighter className="w-3.5 h-3.5 text-yellow-400" />
+                  {annotBarOpen ? "Hide Annotations Bar" : "Highlight & Annotate"}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setAudioOpen((v) => !v)} className="gap-2 text-xs">
+                  <Volume2 className="w-3.5 h-3.5 text-primary" />
+                  Audio Reader (TTS)
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setCalcOpen((v) => !v)} className="gap-2 text-xs">
+                  <Calculator className="w-3.5 h-3.5 text-primary" />
+                  Scientific Calculator
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => {
+                    setVideosPanelOpen((v) => !v);
+                    setAiPanelOpen(false);
+                  }}
+                  className="gap-2 text-xs"
+                >
+                  <Video className="w-3.5 h-3.5 text-primary" />
+                  Recommended Videos
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => setSearchOpen((v) => !v)} className="gap-2 text-xs">
                   <Search className="w-3.5 h-3.5 text-primary" />
                   Find in Document
@@ -910,7 +1433,7 @@ export function PDFDocumentReader({
             type="button"
             size="icon"
             variant="ghost"
-            onClick={onClose}
+            onClick={handleCloseReader}
             className="h-8 w-8 text-muted-foreground hover:text-foreground shrink-0"
             aria-label="Close document reader"
           >
@@ -972,6 +1495,69 @@ export function PDFDocumentReader({
         )}
       </div>
 
+      {/* OPTIONAL ANNOTATION TOOLS BAR */}
+      {annotBarOpen && (
+        <div className="px-3 sm:px-5 py-1.5 bg-card border-b border-border/60 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1 flex-wrap">
+            {(
+              [
+                { id: "select", label: "Select & AI", icon: MousePointer },
+                { id: "highlight", label: "Highlighter", icon: Highlighter },
+                { id: "underline", label: "Underline", icon: Underline },
+                { id: "pen", label: "Pen", icon: PenTool },
+                { id: "note", label: "Note", icon: StickyNote },
+                { id: "marker", label: "Marker", icon: Bookmark },
+                { id: "eraser", label: "Eraser", icon: Eraser },
+              ] as const
+            ).map((tool) => {
+              const Icon = tool.icon;
+              const isSelected = activeTool === tool.id;
+              return (
+                <Button
+                  key={tool.id}
+                  type="button"
+                  size="sm"
+                  variant={isSelected ? "default" : "outline"}
+                  onClick={() => setActiveTool(tool.id)}
+                  className="h-7 px-2 text-[11px] gap-1"
+                >
+                  <Icon className="w-3 h-3" />
+                  <span className="hidden sm:inline">{tool.label}</span>
+                </Button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] text-muted-foreground hidden sm:inline">Color:</span>
+            {ANNOTATION_COLORS.map((c) => (
+              <button
+                key={c.hex}
+                type="button"
+                onClick={() => setActiveColor(c.hex)}
+                className={`w-5 h-5 rounded-full border-2 transition-transform ${
+                  activeColor === c.hex ? "border-foreground scale-110" : "border-transparent"
+                }`}
+                style={{ backgroundColor: c.hex }}
+                title={c.name}
+                aria-label={`Select ${c.name} annotation color`}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* OPTIONAL AUDIO READER TOOLBAR (TTS) */}
+      <PdfAudioReaderBar
+        isOpen={audioOpen}
+        onClose={() => setAudioOpen(false)}
+        pdfDoc={pdfDoc}
+        currentPage={currentPage}
+        totalPages={totalPages}
+        isLargePdf={isLargePdf}
+        onNavigateToPage={scrollToPage}
+      />
+
       {/* OPTIONAL COLLAPSIBLE SEARCH BAR */}
       {searchOpen && (
         <div className="px-3 sm:px-5 py-2 bg-card/90 border-b border-border/50 flex flex-wrap items-center gap-2 shrink-0">
@@ -1018,7 +1604,8 @@ export function PDFDocumentReader({
         </div>
       )}
 
-      {/* MAIN DOCUMENT SCROLLING VIEWPORT */}
+      {/* MAIN SPLIT VIEWPORT: PDF / SLIDES / VIDEO CANVAS + COLLAPSIBLE AI / VIDEO SIDE PANEL */}
+      <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden relative">
       <div
         ref={scrollContainerRef}
         onTouchStart={handleTouchStart}
@@ -1026,6 +1613,18 @@ export function PDFDocumentReader({
         onTouchEnd={handleTouchEnd}
         className="flex-1 min-h-0 w-full bg-slate-950/90 relative overflow-auto p-2 sm:p-6 flex flex-col gap-5"
       >
+        {(collection as PastQuestionCollection & { instruction_note?: string | null }).instruction_note ||
+        collection.attribution_info?.includes("Advised to use with textbooks and atlas") ? (
+          <div className="max-w-4xl w-full mx-auto rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200 flex items-center gap-2 shrink-0">
+            <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <strong>General Instruction:</strong>{" "}
+              {(collection as PastQuestionCollection & { instruction_note?: string | null }).instruction_note ||
+                "Advised to use with textbooks and atlas."}
+            </span>
+          </div>
+        ) : null}
+
         {isLoadingPdf ? (
           <div className="flex flex-col items-center gap-3 text-center p-6 m-auto">
             <Loader2 className="w-10 h-10 animate-spin text-primary" />
@@ -1035,7 +1634,7 @@ export function PDFDocumentReader({
                 ? "Answer Guide"
                 : activeDocType === "marking_scheme"
                 ? "Marking Scheme"
-                : "Examination Paper"}
+                : "Library Resource"}
               ...
             </p>
             <p className="text-xs text-muted-foreground">Preparing STEM Genius secured reader...</p>
@@ -1055,7 +1654,7 @@ export function PDFDocumentReader({
                   className="text-xs border-border/60 gap-1.5"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  Return to Question Paper
+                  Return to Resource
                 </Button>
               )}
               {onStartInteractivePractice && (
@@ -1074,6 +1673,50 @@ export function PDFDocumentReader({
               )}
             </div>
           </div>
+        ) : mediaKind === "youtube" && directUrl ? (
+          <div className="max-w-4xl w-full mx-auto my-auto space-y-3 bg-card/90 p-4 sm:p-6 rounded-2xl border border-border/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-foreground">
+                <Video className="w-4 h-4 text-primary" />
+                Video Lecture Resource
+              </div>
+              <Button asChild size="sm" variant="outline" className="h-8 text-xs gap-1.5">
+                <a href={directUrl} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink className="w-3.5 h-3.5" /> Open on YouTube
+                </a>
+              </Button>
+            </div>
+            <div className="aspect-video w-full rounded-xl overflow-hidden bg-black">
+              <iframe
+                src={getYouTubeEmbedUrl(directUrl) || directUrl}
+                className="w-full h-full border-0"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+                title={collection.title}
+              />
+            </div>
+          </div>
+        ) : mediaKind === "presentation" && slideDeck && slideDeck.slides.length > 0 ? (
+          slideDeck.slides.map((slide) => (
+            <PptxSlideCanvas
+              key={`${activeDocType}-slide-${slide.slideNumber}`}
+              slide={slide}
+              totalSlides={slideDeck.slides.length}
+              aspectRatio={slideDeck.aspectRatio}
+              containerWidth={containerWidth}
+              zoomLevel={zoomLevel}
+              rotation={rotation}
+              isMobile={isMobile}
+              registerPageRef={registerPageRef}
+              activeTool={activeTool}
+              activeColor={activeColor}
+              annotations={annotations}
+              onCreateAnnotation={handleCreateAnnotation}
+              onUpdateAnnotation={handleUpdateAnnotation}
+              onDeleteAnnotation={handleDeleteAnnotation}
+              onAskAIWithSelection={handleAskAIWithSelection}
+            />
+          ))
         ) : pdfDoc && totalPages > 0 ? (
           Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => (
             <PdfPageCanvas
@@ -1085,10 +1728,65 @@ export function PDFDocumentReader({
               rotation={rotation}
               isMobile={isMobile}
               registerPageRef={registerPageRef}
+              activeTool={activeTool}
+              activeColor={activeColor}
+              annotations={annotations}
+              onCreateAnnotation={handleCreateAnnotation}
+              onUpdateAnnotation={handleUpdateAnnotation}
+              onDeleteAnnotation={handleDeleteAnnotation}
+              onAskAIWithSelection={handleAskAIWithSelection}
             />
           ))
         ) : null}
       </div>
+
+      {/* Side AI Study Assistant Panel (PDF remains visible alongside it) */}
+      <PdfAIAssistantPanel
+        isOpen={aiPanelOpen}
+        onClose={() => setAiPanelOpen(false)}
+        userId={userId}
+        resourceType={resourceType}
+        resourceId={collection.id}
+        docType={activeDocType}
+        documentTitle={collection.title}
+        subject={collection.subject}
+        currentPage={currentPage}
+        pdfDoc={pdfDoc}
+        isLargePdf={isLargePdf}
+        pdfSizeMB={pdfSizeMB}
+        pendingSelection={selectedTextCtx}
+        onClearSelection={() => setSelectedTextCtx(null)}
+        onCaptureCurrentPageImage={captureCurrentPageImage}
+      />
+
+      {/* Side Video Recommendations Panel */}
+      {videosPanelOpen && (
+        <aside className="w-full sm:w-[360px] lg:w-[400px] h-[52vh] sm:h-full border-t sm:border-t-0 sm:border-l border-border/60 bg-card overflow-y-auto p-3.5 shrink-0 z-20">
+          <VideoRecommendationsPanel
+            resourceType={resourceType === "book" ? "book" : "collection"}
+            resourceId={collection.id}
+            resourceTitle={collection.title}
+            compact
+            onClose={() => setVideosPanelOpen(false)}
+          />
+        </aside>
+      )}
+      </div>
+
+      {/* Floating Scientific Calculator Trigger positioned bottom-left so AI input/send area is never covered */}
+      {!calcOpen && (
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => setCalcOpen(true)}
+          className="fixed bottom-12 left-4 z-[70] shadow-xl gap-1.5 rounded-full px-3.5"
+          title="Open Scientific Calculator"
+        >
+          <Calculator className="w-4 h-4" />
+          <span className="hidden sm:inline text-xs font-semibold">Calculator</span>
+        </Button>
+      )}
+      <ScientificCalculator open={calcOpen} onClose={() => setCalcOpen(false)} />
 
       {/* STEM GENIUS FOOTER */}
       <footer className="h-9 sm:h-10 px-3 sm:px-5 bg-card/95 border-t border-border/60 flex items-center justify-between text-[10px] sm:text-[11px] text-muted-foreground shrink-0">

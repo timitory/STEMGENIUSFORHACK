@@ -9,10 +9,31 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   GraduationCap, BookOpen, FileText, Sparkles, ArrowRight, Search,
-  CheckCircle2, Shield, Users, Calendar, BookMarked,
+  CheckCircle2, Shield, Users, Calendar, BookMarked, FolderOpen, Plus,
   Loader2, Building2, Layers, ArrowLeft, Filter, XCircle, Eye, Upload,
-  Clock, Shuffle, Settings2
+  Clock, Shuffle, Settings2, MessageCircle
 } from "lucide-react";
+
+interface LibraryFolderSummary {
+  id: string;
+  title: string;
+  description: string | null;
+  category: string | null;
+  institution_id: string | null;
+  institution_tag: string | null;
+  programme_id: string | null;
+  academic_level: string | null;
+  instruction_note: string | null;
+  cover_image_url: string | null;
+  subfolder_count: number;
+  item_count: number;
+  institutions?: {
+    id: string;
+    name: string;
+    short_code: string;
+  } | null;
+}
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
@@ -37,7 +58,14 @@ import {
   PastQuestionCollection,
 } from "@/types/pastQuestions";
 import { PDFDocumentReader } from "@/components/pastQuestions/PDFDocumentReader";
+import { QuestionCommunityBrowser } from "@/components/pastQuestions/QuestionCommunityBrowser";
+import { RecentReadsSection } from "@/components/dashboard/RecentReadsSection";
 import { MatchingTutorsPanel } from "@/components/tutors/MatchingTutorsPanel";
+import {
+  isMedicalSubject,
+  isSteeplechaseEligibleSubject,
+  resolveSteeplechaseSubjectParam,
+} from "@/lib/academicTaxonomy";
 
 const EXAM_SYSTEM_LABELS: Record<string, string> = {
   block: "Block Examination System",
@@ -74,7 +102,10 @@ export default function UniversityPastQuestions() {
   const [selectedStructure, setSelectedStructure] = useState("all");
   const [selectedCourse, setSelectedCourse] = useState("all");
   const [selectedLevel, setSelectedLevel] = useState("all");
+  const [disciplineFilter, setDisciplineFilter] = useState<"all" | "medical">("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [schoolFolders, setSchoolFolders] = useState<LibraryFolderSummary[]>([]);
+  const [foldersLoading, setFoldersLoading] = useState(false);
 
   // PDF Reader state
   const [pdfReaderOpen, setPdfReaderOpen] = useState(false);
@@ -109,6 +140,123 @@ export default function UniversityPastQuestions() {
       setLoading(false);
     }
   };
+
+  // Load published study folders across ALL universities dynamically
+  useEffect(() => {
+    let active = true;
+    const loadFolders = async () => {
+      setFoldersLoading(true);
+      try {
+        let query = (supabase as any)
+          .from("publisher_collections")
+          .select("*, institutions(id, name, short_code)")
+          .is("parent_collection_id", null)
+          .eq("is_published", true)
+          .order("display_order", { ascending: true })
+          .limit(60);
+
+        if (selectedInstitution !== "all") {
+          const instObj = institutions.find((i) => i.id === selectedInstitution);
+          const tagHints = [instObj?.short_code, instObj?.name].filter(Boolean);
+          if (tagHints.length > 0) {
+            query = query.or(
+              `institution_id.eq.${selectedInstitution},institution_tag.ilike.%${instObj!.short_code}%`
+            );
+          } else {
+            query = query.eq("institution_id", selectedInstitution);
+          }
+        }
+
+        const { data, error } = await query;
+        if (error || !data || !active) {
+          if (active) setSchoolFolders([]);
+          return;
+        }
+
+        const raw = data as Array<Record<string, any>>;
+        const ids = raw.map((r) => r.id);
+        let subMap: Record<string, number> = {};
+        let itemMap: Record<string, number> = {};
+
+        if (ids.length > 0) {
+          const [{ data: subRows }, { data: itemRows }] = await Promise.all([
+            (supabase as any)
+              .from("publisher_collections")
+              .select("id, parent_collection_id")
+              .in("parent_collection_id", ids),
+            (supabase as any)
+              .from("publisher_collection_items")
+              .select("collection_id")
+              .in("collection_id", ids),
+          ]);
+          (subRows || []).forEach((s: any) => {
+            if (s.parent_collection_id) {
+              subMap[s.parent_collection_id] = (subMap[s.parent_collection_id] || 0) + 1;
+            }
+          });
+          (itemRows || []).forEach((it: any) => {
+            itemMap[it.collection_id] = (itemMap[it.collection_id] || 0) + 1;
+          });
+        }
+
+        let mapped: LibraryFolderSummary[] = raw.map((r) => ({
+          id: r.id,
+          title: r.title,
+          description: r.description,
+          category: r.category,
+          institution_id: r.institution_id,
+          institution_tag: r.institution_tag,
+          programme_id: r.programme_id,
+          academic_level: r.academic_level,
+          instruction_note: r.instruction_note,
+          cover_image_url: r.cover_image_url,
+          subfolder_count: subMap[r.id] || 0,
+          item_count: itemMap[r.id] || 0,
+          institutions: r.institutions || null,
+        }));
+
+        if (selectedProgramme !== "all") {
+          mapped = mapped.filter(
+            (f) => !f.programme_id || f.programme_id === selectedProgramme
+          );
+        }
+        if (selectedLevel !== "all") {
+          mapped = mapped.filter(
+            (f) =>
+              !f.academic_level ||
+              f.academic_level.toLowerCase().includes(selectedLevel.toLowerCase())
+          );
+        }
+        if (disciplineFilter === "medical") {
+          mapped = mapped.filter(
+            (f) =>
+              isMedicalSubject(f.title) ||
+              isMedicalSubject(f.category || "") ||
+              isMedicalSubject(f.description || "")
+          );
+        }
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase();
+          mapped = mapped.filter(
+            (f) =>
+              f.title.toLowerCase().includes(q) ||
+              (f.description || "").toLowerCase().includes(q) ||
+              (f.category || "").toLowerCase().includes(q) ||
+              (f.institution_tag || "").toLowerCase().includes(q) ||
+              (f.institutions?.name || "").toLowerCase().includes(q)
+          );
+        }
+
+        if (active) setSchoolFolders(mapped);
+      } finally {
+        if (active) setFoldersLoading(false);
+      }
+    };
+    void loadFolders();
+    return () => {
+      active = false;
+    };
+  }, [selectedInstitution, selectedProgramme, selectedLevel, disciplineFilter, searchQuery, institutions]);
 
   // Institution change → load programmes
   useEffect(() => {
@@ -149,7 +297,7 @@ export default function UniversityPastQuestions() {
       .then(setCourses);
   }, [selectedLevel]);
 
-  // Load collections whenever any filter changes
+  // Load collections whenever any filter changes (strictly scoped to University / Medical Library)
   useEffect(() => {
     setCollectionsLoading(true);
     getPastQuestionCollections({
@@ -159,10 +307,24 @@ export default function UniversityPastQuestions() {
       courseId: selectedCourse,
       academicLevel: selectedLevel,
       searchQuery: searchQuery.trim() || undefined,
+      libraryScope: "university",
     })
-      .then(setCollections)
+      .then((list) => {
+        if (disciplineFilter === "medical") {
+          setCollections(
+            list.filter(
+              (c) =>
+                isMedicalSubject(c.subject) ||
+                isMedicalSubject(c.title) ||
+                isMedicalSubject(c.academic_programmes?.name)
+            )
+          );
+        } else {
+          setCollections(list);
+        }
+      })
       .finally(() => setCollectionsLoading(false));
-  }, [selectedInstitution, selectedProgramme, selectedStructure, selectedCourse, selectedLevel, searchQuery]);
+  }, [selectedInstitution, selectedProgramme, selectedStructure, selectedCourse, selectedLevel, searchQuery, disciplineFilter]);
 
   // CBT Pre-Quiz Configuration
   const [cbtModalOpen, setCbtModalOpen] = useState(false);
@@ -173,6 +335,8 @@ export default function UniversityPastQuestions() {
   const [cbtShuffle, setCbtShuffle] = useState<boolean>(true);
   const [cbtSection, setCbtSection] = useState<string>("all");
   const [initialPdfDoc, setInitialPdfDoc] = useState<"question" | "answers" | "marking_scheme">("question");
+  const [activeLibraryTab, setActiveLibraryTab] = useState<"compilations" | "discussions">("compilations");
+  const [discussCollection, setDiscussCollection] = useState<PastQuestionCollection | null>(null);
 
   const handleOpenPDF = (collection: PastQuestionCollection, docType: "question" | "answers" | "marking_scheme" = "question") => {
     setActiveCollection(collection);
@@ -294,6 +458,13 @@ export default function UniversityPastQuestions() {
           <div className="flex items-center gap-2 w-full sm:w-auto">
             <Button
               variant="ghost" size="sm"
+              onClick={() => navigate("/my-collections")}
+              className="flex-1 sm:flex-initial text-xs text-primary hover:bg-primary/10 h-8"
+            >
+              My Collections
+            </Button>
+            <Button
+              variant="ghost" size="sm"
               onClick={() => navigate("/past-questions/my-submissions")}
               className="flex-1 sm:flex-initial text-xs text-muted-foreground hover:text-foreground h-8"
             >
@@ -310,12 +481,47 @@ export default function UniversityPastQuestions() {
           </div>
         </div>
 
-        {/* FILTER PANEL */}
+        {user?.id && (
+          <RecentReadsSection userId={user.id} isPremium={Boolean(profile?.is_premium)} limit={3} />
+        )}
+
+        <Tabs
+          value={activeLibraryTab}
+          onValueChange={(v) => setActiveLibraryTab(v as "compilations" | "discussions")}
+          className="space-y-6"
+        >
+          <TabsList className="bg-secondary/60 p-1 border border-border/50 w-full sm:w-auto flex flex-wrap h-auto">
+            <TabsTrigger value="compilations" className="text-xs sm:text-sm gap-1.5">
+              <BookMarked className="w-4 h-4 text-primary" />
+              Past Questions &amp; Textbooks Library
+            </TabsTrigger>
+            <TabsTrigger value="discussions" className="text-xs sm:text-sm gap-1.5">
+              <MessageCircle className="w-4 h-4 text-emerald-400" />
+              Question Chat Rooms &amp; Discussions
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="discussions" className="space-y-4">
+            <QuestionCommunityBrowser
+              collectionId={discussCollection?.id}
+              heading={
+                discussCollection
+                  ? `Question Discussions: ${discussCollection.title}`
+                  : "University & Medical Question Chat Rooms"
+              }
+            />
+          </TabsContent>
+
+          <TabsContent value="compilations" className="space-y-6">
+
+        {/* FILTER PANEL (Select Your University, Programme, Level, Course & Search) */}
         <Card className="p-5 sm:p-6 glass-card border-border/60 space-y-5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2">
               <Filter className="w-4 h-4 text-primary" />
-              <h3 className="text-sm font-bold text-foreground">Find Past Questions</h3>
+              <h3 className="text-sm font-bold text-foreground">
+                Browse by University, Programme &amp; Course
+              </h3>
             </div>
             {hasActiveFilters && (
               <Button
@@ -329,6 +535,40 @@ export default function UniversityPastQuestions() {
               </Button>
             )}
           </div>
+
+          {/* Quick Institution Switcher Pills across All Schools */}
+          {institutions.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] font-semibold text-muted-foreground mr-1">
+                Quick School Filter:
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedInstitution("all")}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                  selectedInstitution === "all"
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-secondary/40 text-muted-foreground border-border/50 hover:border-primary/40"
+                }`}
+              >
+                All Schools
+              </button>
+              {institutions.map((inst) => (
+                <button
+                  key={inst.id}
+                  type="button"
+                  onClick={() => setSelectedInstitution(inst.id)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                    selectedInstitution === inst.id
+                      ? "bg-primary text-primary-foreground border-primary"
+                      : "bg-secondary/40 text-muted-foreground border-border/50 hover:border-primary/40"
+                  }`}
+                >
+                  {inst.short_code}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {/* Institution */}
@@ -441,6 +681,21 @@ export default function UniversityPastQuestions() {
             {/* Search */}
             <div className={courses.length > 0 ? "" : "sm:col-span-2 lg:col-span-1"}>
               <label className="text-xs text-muted-foreground font-medium mb-1.5 block">
+                Library Discipline Filter
+              </label>
+              <Select value={disciplineFilter} onValueChange={(v) => setDisciplineFilter(v as "all" | "medical")}>
+                <SelectTrigger className="bg-secondary/40 border-border/60 text-sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All University Disciplines</SelectItem>
+                  <SelectItem value="medical">Medical &amp; Health Sciences Only</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className={courses.length > 0 ? "" : "sm:col-span-2 lg:col-span-1"}>
+              <label className="text-xs text-muted-foreground font-medium mb-1.5 block">
                 Search Collection or Compiler
               </label>
               <div className="relative">
@@ -473,12 +728,135 @@ export default function UniversityPastQuestions() {
           )}
         </Card>
 
+        {/* ORGANIZED UNIVERSITY FOLDERS & SUBFOLDERS SECTION (MULTI-UNIVERSITY) */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-foreground flex items-center gap-2">
+                <FolderOpen className="w-4 h-4 text-primary" />
+                Organized Study Folders &amp; Series
+                {selectedInstitution !== "all" && (
+                  <Badge variant="outline" className="text-[10px] text-primary border-primary/40">
+                    {institutions.find((i) => i.id === selectedInstitution)?.short_code || "Selected School"}
+                  </Badge>
+                )}
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Course folders with subject subdivisions (e.g. Gross Anatomy, Embryology, Histology, Practicals) across participating institutions
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate("/my-collections")}
+                className="text-xs border-border/60 gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Create / Browse All Folders
+              </Button>
+            </div>
+          </div>
+
+          {foldersLoading ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {[1, 2, 3].map((i) => (
+                <Card key={i} className="h-28 glass-card border-border/60 animate-pulse bg-secondary/20" />
+              ))}
+            </div>
+          ) : schoolFolders.length === 0 ? (
+            <Card className="p-6 glass-card border-border/60 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-foreground">
+                  {selectedInstitution !== "all"
+                    ? `No curated folders tagged for ${institutions.find((i) => i.id === selectedInstitution)?.name || "this school"} yet.`
+                    : "No folders match the active filters."}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Browse individual compilations below or create a folder for your school and course mates.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {selectedInstitution !== "all" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSelectedInstitution("all")}
+                    className="text-xs"
+                  >
+                    Show All Schools
+                  </Button>
+                )}
+                <Button size="sm" onClick={() => navigate("/my-collections")} className="text-xs gap-1">
+                  <Plus className="w-3.5 h-3.5" /> Create School Folder
+                </Button>
+              </div>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {schoolFolders.map((folder) => {
+                const schoolBadge =
+                  folder.institutions?.short_code ||
+                  folder.institution_tag ||
+                  "Multi-University";
+
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    onClick={() => navigate(`/collections/${folder.id}`)}
+                    className="p-4 rounded-xl border border-border/60 bg-card/70 hover:border-primary/60 text-left transition-all flex flex-col justify-between gap-3 group"
+                  >
+                    <div className="space-y-2 w-full">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <Badge variant="outline" className="text-[10px] border-primary/40 text-primary">
+                          <Building2 className="w-2.5 h-2.5 mr-1" />
+                          {schoolBadge}
+                        </Badge>
+                        {folder.academic_level && (
+                          <Badge variant="secondary" className="text-[10px]">
+                            {folder.academic_level}
+                          </Badge>
+                        )}
+                      </div>
+
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-bold text-sm text-foreground group-hover:text-primary transition-colors line-clamp-2">
+                          {folder.title}
+                        </p>
+                        <ArrowRight className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                      </div>
+
+                      {folder.description && (
+                        <p className="text-xs text-muted-foreground line-clamp-2">
+                          {folder.description}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 w-full pt-2 border-t border-border/40 text-[11px] text-muted-foreground">
+                      <span>
+                        {folder.subfolder_count > 0
+                          ? `${folder.subfolder_count} Subfolder${folder.subfolder_count !== 1 ? "s" : ""}`
+                          : `${folder.item_count} Resource${folder.item_count !== 1 ? "s" : ""}`}
+                      </span>
+                      {folder.category && (
+                        <span className="truncate max-w-[160px]">{folder.category}</span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {/* COLLECTIONS GRID */}
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-bold text-foreground flex items-center gap-2">
               <BookMarked className="w-4 h-4 text-primary" />
-              {collectionsLoading ? "Loading…" : `${collections.length} Compilation${collections.length !== 1 ? "s" : ""} Found`}
+              {collectionsLoading ? "Loading…" : `${collections.length} Compilation${collections.length !== 1 ? "s" : ""} & Textbooks Found`}
             </h2>
             {hasActiveFilters && !collectionsLoading && (
               <span className="text-xs text-muted-foreground">
@@ -522,9 +900,15 @@ export default function UniversityPastQuestions() {
                   collection={col}
                   onOpenPDF={handleOpenPDF}
                   onStartPractice={handleOpenCBTModal}
+                  onOpenChat={(c) => {
+                    setDiscussCollection(c);
+                    setActiveLibraryTab("discussions");
+                  }}
                   onPractiseSteeplechase={(c) =>
                     navigate(
-                      `/clinical-lab/steeplechase?subject=${encodeURIComponent(c.subject || "all")}`
+                      `/clinical-lab/steeplechase?subject=${encodeURIComponent(
+                        resolveSteeplechaseSubjectParam(c.subject || c.title)
+                      )}`
                     )
                   }
                 />
@@ -566,6 +950,8 @@ export default function UniversityPastQuestions() {
             />
           );
         })()}
+          </TabsContent>
+        </Tabs>
       </main>
 
       {/* CBT PRE-QUIZ CONFIGURATION DIALOG */}
@@ -745,11 +1131,13 @@ function CollectionCard({
   collection,
   onOpenPDF,
   onStartPractice,
+  onOpenChat,
   onPractiseSteeplechase,
 }: {
   collection: PastQuestionCollection;
   onOpenPDF: (c: PastQuestionCollection, docType?: "question" | "answers" | "marking_scheme") => void;
   onStartPractice: (c: PastQuestionCollection) => void;
+  onOpenChat: (c: PastQuestionCollection) => void;
   onPractiseSteeplechase: (c: PastQuestionCollection) => void;
 }) {
   const structureType =
@@ -757,6 +1145,21 @@ function CollectionCard({
     (collection.academic_programmes?.examination_system === "block" ? "block" : "semester");
 
   const colorClass = STRUCTURE_TYPE_COLOR[structureType] || STRUCTURE_TYPE_COLOR.semester;
+  const extendedCol = collection as PastQuestionCollection & {
+    resource_kind?: string | null;
+    instruction_note?: string | null;
+  };
+  const isSlideOrVideo =
+    extendedCol.resource_kind === "textbook" ||
+    extendedCol.resource_kind === "video_lecture" ||
+    collection.supported_formats?.some((f) => ["PPTX", "PPT", "VIDEO"].includes(f.toUpperCase()));
+  const openLabel = collection.supported_formats?.some((f) => ["PPTX", "PPT"].includes(f.toUpperCase()))
+    ? "Open Slides"
+    : collection.supported_formats?.some((f) => f.toUpperCase() === "VIDEO")
+      ? "Watch Video"
+      : isSlideOrVideo
+        ? "Read Textbook"
+        : "Read Paper";
 
   return (
     <Card className="p-5 glass-card border-border/60 hover:border-primary/40 transition-all duration-200 flex flex-col justify-between space-y-4 group hover:shadow-[0_0_20px_-5px_hsl(var(--primary)/0.2)]">
@@ -791,11 +1194,17 @@ function CollectionCard({
             <img
               src={collection.cover_image_url}
               alt={collection.title}
-              className="w-14 h-20 object-cover rounded-lg border border-border/60 shrink-0 shadow-sm"
+              className="w-16 h-24 object-cover rounded-lg border border-border/60 shrink-0 shadow-sm"
             />
           ) : (
-            <div className="w-14 h-20 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
-              <BookOpen className="w-5 h-5 text-primary/70" />
+            <div className="w-16 h-24 rounded-lg bg-gradient-to-br from-primary/25 via-primary/10 to-accent/15 border border-primary/30 flex flex-col items-center justify-between p-1.5 shrink-0 text-center">
+              <span className="text-[9px] font-mono font-bold text-primary truncate w-full">
+                {collection.course_code || "STEM"}
+              </span>
+              <BookOpen className="w-5 h-5 text-primary/80" />
+              <span className="text-[8px] text-muted-foreground line-clamp-1 w-full">
+                {collection.subject || "Paper"}
+              </span>
             </div>
           )}
           <div className="min-w-0 flex-1">
@@ -869,10 +1278,12 @@ function CollectionCard({
             size="sm"
             variant="outline"
             onClick={() => onOpenPDF(collection, "question")}
-            className="w-full border-border/60 text-xs gap-1.5 hover:border-primary/40 h-8"
+            className={`w-full border-border/60 text-xs gap-1.5 hover:border-primary/40 h-8 ${
+              !(collection.answers_document_url || collection.has_answers) ? "sm:col-span-2" : ""
+            }`}
           >
             <FileText className="w-3.5 h-3.5 text-primary" />
-            Read Paper
+            {openLabel}
           </Button>
         )}
         {(collection.answers_document_url || collection.has_answers) && (
@@ -886,24 +1297,37 @@ function CollectionCard({
             Answers PDF
           </Button>
         )}
-        <Button
-          size="sm"
-          onClick={() => onStartPractice(collection)}
-          className="w-full col-span-1 sm:col-span-2 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold gap-1.5 glow-primary h-8"
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          Practise CBT Exam Mode
-          <ArrowRight className="w-3 h-3" />
-        </Button>
+        {!isSlideOrVideo && (
+          <Button
+            size="sm"
+            onClick={() => onStartPractice(collection)}
+            className="w-full col-span-1 sm:col-span-2 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold gap-1.5 glow-primary h-8"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Practise CBT Exam Mode
+            <ArrowRight className="w-3 h-3" />
+          </Button>
+        )}
         <Button
           size="sm"
           variant="outline"
-          onClick={() => onPractiseSteeplechase(collection)}
-          className="w-full col-span-1 sm:col-span-2 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 text-xs font-semibold gap-1.5 h-8"
+          onClick={() => onOpenChat(collection)}
+          className="w-full col-span-1 sm:col-span-2 border-primary/30 text-primary hover:bg-primary/10 text-xs font-semibold gap-1.5 h-8"
         >
-          <Clock className="w-3.5 h-3.5" />
-          Practise this topic in Steeplechase
+          <MessageCircle className="w-3.5 h-3.5" />
+          Question Chat Room &amp; Discussions
         </Button>
+        {isSteeplechaseEligibleSubject(collection.subject || collection.title, "UNIVERSITY") && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => onPractiseSteeplechase(collection)}
+            className="w-full col-span-1 sm:col-span-2 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 text-xs font-semibold gap-1.5 h-8"
+          >
+            <Clock className="w-3.5 h-3.5" />
+            Practise in Steeplechase
+          </Button>
+        )}
       </div>
     </Card>
   );

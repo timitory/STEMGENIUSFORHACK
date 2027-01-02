@@ -22,6 +22,7 @@ import {
   ensureCBTQuestionsForCollection,
 } from "@/lib/pastQuestionsService";
 import { PastQuestion, PastQuestionSession } from "@/types/pastQuestions";
+import { PastQuestionDiscussion } from "@/components/pastQuestions/PastQuestionDiscussion";
 
 export default function PastQuestionPlayer() {
   const navigate = useNavigate();
@@ -654,6 +655,15 @@ export default function PastQuestionPlayer() {
               </Button>
             )}
           </div>
+
+          {/* Per-question Discussion & Dedicated Chat Room (available in practice / topic drill modes) */}
+          {mode !== "timed_exam" && currentQuestion?.id && (
+            <PastQuestionDiscussion
+              key={currentQuestion.id}
+              questionId={currentQuestion.id}
+              questionLabel={`${currentQuestion.subject}${currentQuestion.topic ? ` • ${currentQuestion.topic}` : ""}`}
+            />
+          )}
         </div>
 
         {/* Right Column: CBT Question Palette Navigator (shown in standard mode) */}

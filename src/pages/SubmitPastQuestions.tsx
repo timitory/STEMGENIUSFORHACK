@@ -16,9 +16,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  ArrowLeft, Upload, FileText, CheckCircle2, Info, Loader2, AlertCircle, Sparkles, BookOpen, Check
+  ArrowLeft, Upload, FileText, CheckCircle2, Info, Loader2, AlertCircle, Sparkles, BookOpen, Check, FileSpreadsheet, Video, Plus, Trash2
 } from "lucide-react";
 import { toast } from "sonner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { BulkMCQUploader } from "@/components/pastQuestions/BulkMCQUploader";
+import { getSubjectsForExamCode, normalizeExamCode } from "@/lib/academicTaxonomy";
+import { addVideoRecommendation, parseAndValidateExternalVideoUrl } from "@/lib/pdfReadingService";
 
 const ACADEMIC_LEVELS = ["100L", "200L", "300L", "400L", "500L", "600L", "Postgraduate", "Other"];
 const EXAM_PERIODS = [
@@ -44,6 +48,16 @@ export default function SubmitPastQuestions() {
   const [nationalSubject, setNationalSubject] = useState("Mathematics");
   const [nationalPaperType, setNationalPaperType] = useState("Paper 1 (Objective / CBT)");
   const [nationalYear, setNationalYear] = useState("2024");
+  const [submissionMethod, setSubmissionMethod] = useState<"pdf" | "bulk">("pdf");
+
+  const dynamicNationalSubjects = getSubjectsForExamCode(nationalExamBody);
+
+  useEffect(() => {
+    const allowed = getSubjectsForExamCode(nationalExamBody);
+    if (allowed.length > 0 && !allowed.includes(nationalSubject)) {
+      setNationalSubject(allowed[0]);
+    }
+  }, [nationalExamBody]);
 
   // Form state
   const [institutionName, setInstitutionName] = useState("");
@@ -67,6 +81,12 @@ export default function SubmitPastQuestions() {
   const [markingSchemeFile, setMarkingSchemeFile] = useState<File | null>(null);
   const [coverImageFile, setCoverImageFile] = useState<File | null>(null);
   const [coverImagePreview, setCoverImagePreview] = useState<string | null>(null);
+
+  // External Video Recommendations (URLs only - Section 5.1)
+  const [videoLinks, setVideoLinks] = useState<Array<{ url: string; title: string; description: string }>>([]);
+  const [newVideoUrl, setNewVideoUrl] = useState("");
+  const [newVideoTitle, setNewVideoTitle] = useState("");
+  const [newVideoDesc, setNewVideoDesc] = useState("");
 
   // AI Generation States
   const [isGeneratingAnswers, setIsGeneratingAnswers] = useState(false);
@@ -103,12 +123,19 @@ export default function SubmitPastQuestions() {
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.type !== "application/pdf") {
-      toast.error(`${label}: Please upload a valid PDF file.`);
+    const ext = file.name.split(".").pop()?.toLowerCase() || "";
+    const allowedMimes = new Set([
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "application/vnd.ms-powerpoint",
+    ]);
+    const allowedExts = new Set(["pdf", "pptx", "ppt"]);
+    if (!allowedMimes.has(file.type) && !allowedExts.has(ext)) {
+      toast.error(`${label}: Please upload a valid PDF, PPTX, or PPT document.`);
       return;
     }
-    if (file.size > 25 * 1024 * 1024) {
-      toast.error(`${label}: File must be under 25 MB.`);
+    if (file.size > 50 * 1024 * 1024) {
+      toast.error(`${label}: File must be under 50 MB.`);
       return;
     }
     setter(file);
@@ -200,11 +227,19 @@ Include:
   };
 
   const uploadFileToStorage = async (file: File, prefix: string): Promise<string> => {
-    const fileName = `${prefix}_${crypto.randomUUID()}.pdf`;
+    const rawExt = file.name.split(".").pop()?.toLowerCase() || "pdf";
+    const ext = ["pdf", "pptx", "ppt"].includes(rawExt) ? rawExt : "pdf";
+    const contentType =
+      ext === "pptx"
+        ? "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        : ext === "ppt"
+          ? "application/vnd.ms-powerpoint"
+          : "application/pdf";
+    const fileName = `${prefix}_${crypto.randomUUID()}.${ext}`;
     const storagePath = `submissions/${user.id}/${fileName}`;
     const { error } = await supabase.storage
       .from("past-question-pdfs")
-      .upload(storagePath, file, { contentType: "application/pdf", upsert: false });
+      .upload(storagePath, file, { contentType, upsert: false });
     if (error) throw error;
     return storagePath;
   };
@@ -235,7 +270,7 @@ Include:
     if (!effectiveSession) { toast.error("Examination year or session is required"); return; }
     if (!effectiveCourseTitle) { toast.error("Subject or course title is required"); return; }
     if (!compilerName.trim()) { toast.error("Compiler / attribution name is required"); return; }
-    if (!questionFile) { toast.error("Please attach the Question Document (PDF)"); return; }
+    if (!questionFile) { toast.error("Please attach the Question Paper or Lecture Slide Document (PDF / PPTX / PPT)"); return; }
 
     setSubmitting(true);
     const uploadedPaths: string[] = [];
@@ -279,7 +314,7 @@ Include:
 
       // 4. Insert submission record
       setUploadProgress("Finalising submission...");
-      const { error: insertError } = await (supabase as any).from("user_submitted_collections").insert({
+      const { data: insertedSubmission, error: insertError } = await (supabase as any).from("user_submitted_collections").insert({
         submitted_by: user.id,
         institution_name: effectiveInst,
         faculty: submissionCategory === "national" ? "National Examination" : (faculty.trim() || null),
@@ -289,7 +324,14 @@ Include:
         academic_session: effectiveSession,
         course_code: effectiveCourseCode,
         course_title: effectiveCourseTitle,
-        question_formats: questionFormats.length > 0 ? questionFormats : [submissionCategory === "national" ? "MCQ & Theory" : "MCQ"],
+        question_formats: (() => {
+          const base = questionFormats.length > 0 ? [...questionFormats] : [submissionCategory === "national" ? "MCQ & Theory" : "MCQ"];
+          const qExt = questionFile.name.split(".").pop()?.toUpperCase();
+          if ((qExt === "PPTX" || qExt === "PPT") && !base.includes(qExt)) {
+            base.push(qExt);
+          }
+          return base;
+        })(),
         title: effectiveCollectionTitle,
         compiler_name: compilerName.trim(),
         description: description.trim() || (submissionCategory === "national" ? `Official ${effectiveInst} past questions for ${effectiveCourseTitle}.` : null),
@@ -304,7 +346,7 @@ Include:
         ai_generated_answers: aiAnswers.trim() || null,
         ai_generated_marking_scheme: aiScheme.trim() || null,
         status: "pending",
-      });
+      }).select("id").single();
 
       if (insertError) {
         // Rollback uploaded files
@@ -315,6 +357,23 @@ Include:
           await supabase.storage.from("book-covers").remove([coverImagePath]);
         }
         throw new Error(insertError.message);
+      }
+
+      if (insertedSubmission?.id && videoLinks.length > 0) {
+        for (const vid of videoLinks) {
+          try {
+            await addVideoRecommendation({
+              resourceType: "submission",
+              resourceId: insertedSubmission.id,
+              contributorId: user.id,
+              videoUrl: vid.url,
+              title: vid.title,
+              description: vid.description,
+            });
+          } catch (vidErr) {
+            console.warn("Could not save one video link:", vidErr);
+          }
+        }
       }
 
       setSubmitted(true);
@@ -414,7 +473,63 @@ Include:
             </div>
           </Card>
         ) : (
-          /* Submission Form */
+          /* Submission Form / Bulk MCQ Tabs */
+          <Tabs value={submissionMethod} onValueChange={(v) => setSubmissionMethod(v as "pdf" | "bulk")} className="space-y-6">
+            <TabsList className="grid w-full grid-cols-2 bg-secondary/60 p-1">
+              <TabsTrigger value="pdf" className="gap-1.5 text-xs sm:text-sm">
+                <FileText className="w-4 h-4 text-primary" />
+                Upload Past Question PDF
+              </TabsTrigger>
+              <TabsTrigger value="bulk" className="gap-1.5 text-xs sm:text-sm">
+                <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                Bulk MCQ Upload (CSV / Excel)
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="bulk" className="space-y-5">
+              <Card className="p-5 glass-card border-border/60 space-y-3">
+                <h3 className="font-bold text-sm text-foreground">Target Library Environment for Bulk Import</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setSubmissionCategory("national")}
+                    className={`p-3 rounded-xl border text-left text-xs transition-all ${
+                      submissionCategory === "national"
+                        ? "bg-primary/10 border-primary font-semibold text-foreground"
+                        : "bg-secondary/30 border-border/50 text-muted-foreground"
+                    }`}
+                  >
+                    Secondary / National Exams (WAEC, NECO, NABTEB, JAMB)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSubmissionCategory("university")}
+                    className={`p-3 rounded-xl border text-left text-xs transition-all ${
+                      submissionCategory === "university"
+                        ? "bg-primary/10 border-primary font-semibold text-foreground"
+                        : "bg-secondary/30 border-border/50 text-muted-foreground"
+                    }`}
+                  >
+                    University &amp; Medical Library
+                  </button>
+                </div>
+              </Card>
+              {user && (
+                <BulkMCQUploader
+                  userId={user.id}
+                  mode="submission"
+                  libraryMode={submissionCategory === "national" ? "secondary" : "university"}
+                  defaultCompilerName={profile?.name || ""}
+                  onSuccess={(summary) => {
+                    if (summary.importedCount > 0) {
+                      setSubmitted(true);
+                    }
+                  }}
+                />
+              )}
+            </TabsContent>
+
+            <TabsContent value="pdf">
           <form onSubmit={handleSubmit} className="space-y-6">
             {/* Category Selector: National Exams vs University */}
             <Card className="p-6 glass-card border-border/60 space-y-3">
@@ -489,24 +604,18 @@ Include:
 
                   <div>
                     <label className="text-xs text-muted-foreground font-semibold block mb-1.5">
-                      Subject <span className="text-red-500">*</span>
+                      Subject ({normalizeExamCode(nationalExamBody)}) <span className="text-red-500">*</span>
                     </label>
                     <Select value={nationalSubject} onValueChange={setNationalSubject}>
                       <SelectTrigger className="bg-secondary/40 text-xs">
                         <SelectValue placeholder="Select Subject" />
                       </SelectTrigger>
                       <SelectContent className="max-h-60">
-                        <SelectItem value="Mathematics">Mathematics / General Maths</SelectItem>
-                        <SelectItem value="English Language">English Language & Comprehension</SelectItem>
-                        <SelectItem value="Physics">Physics</SelectItem>
-                        <SelectItem value="Chemistry">Chemistry</SelectItem>
-                        <SelectItem value="Biology">Biology</SelectItem>
-                        <SelectItem value="Further Mathematics">Further Mathematics</SelectItem>
-                        <SelectItem value="Agricultural Science">Agricultural Science</SelectItem>
-                        <SelectItem value="Economics">Economics</SelectItem>
-                        <SelectItem value="Government">Government</SelectItem>
-                        <SelectItem value="Civic Education">Civic Education</SelectItem>
-                        <SelectItem value="Computer Studies">Computer Studies / Data Processing</SelectItem>
+                        {dynamicNationalSubjects.map((subj) => (
+                          <SelectItem key={subj} value={subj}>
+                            {subj}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -822,13 +931,13 @@ Include:
                 <label className="flex flex-col items-center justify-center p-5 rounded-xl border-2 border-dashed border-border/50 hover:border-primary/40 transition-colors cursor-pointer bg-secondary/20">
                   <Upload className="w-6 h-6 text-muted-foreground/60 mb-1" />
                   <p className="text-xs font-medium text-foreground">
-                    {questionFile ? questionFile.name : "Click to select primary Question Paper (PDF)"}
+                    {questionFile ? questionFile.name : "Click to select Question Paper or Textbook/Slides (PDF, PPTX, PPT)"}
                   </p>
-                  <p className="text-[11px] text-muted-foreground">The actual exam questions sheet</p>
+                  <p className="text-[11px] text-muted-foreground">Supports PDF past papers and PowerPoint (.pptx / .ppt) lecture slides up to 50 MB</p>
                   <input
                     type="file"
-                    accept=".pdf"
-                    onChange={e => handleFileSelect(e, setQuestionFile, "Question Paper")}
+                    accept=".pdf,.pptx,.ppt,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-powerpoint"
+                    onChange={e => handleFileSelect(e, setQuestionFile, "Question / Resource Document")}
                     className="hidden"
                   />
                 </label>
@@ -859,12 +968,12 @@ Include:
                   <label className="flex flex-col items-center justify-center p-4 rounded-xl border-2 border-dashed border-border/50 hover:border-primary/40 transition-colors cursor-pointer bg-secondary/20 text-center">
                     <Upload className="w-5 h-5 text-muted-foreground/60 mb-1" />
                     <p className="text-xs font-medium text-foreground truncate max-w-full">
-                      {answersFile ? answersFile.name : "Upload Answer PDF"}
+                      {answersFile ? answersFile.name : "Upload Answer File (PDF/PPTX)"}
                     </p>
                     <p className="text-[10px] text-muted-foreground">Prepared solutions document</p>
                     <input
                       type="file"
-                      accept=".pdf"
+                      accept=".pdf,.pptx,.ppt,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-powerpoint"
                       onChange={e => handleFileSelect(e, setAnswersFile, "Answers Sheet")}
                       className="hidden"
                     />
@@ -921,12 +1030,12 @@ Include:
                   <label className="flex flex-col items-center justify-center p-4 rounded-xl border-2 border-dashed border-border/50 hover:border-amber-400/40 transition-colors cursor-pointer bg-secondary/20 text-center">
                     <Upload className="w-5 h-5 text-muted-foreground/60 mb-1" />
                     <p className="text-xs font-medium text-foreground truncate max-w-full">
-                      {markingSchemeFile ? markingSchemeFile.name : "Upload Rubric PDF"}
+                      {markingSchemeFile ? markingSchemeFile.name : "Upload Rubric File (PDF/PPTX)"}
                     </p>
                     <p className="text-[10px] text-muted-foreground">Official or department rubric</p>
                     <input
                       type="file"
-                      accept=".pdf"
+                      accept=".pdf,.pptx,.ppt,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-powerpoint"
                       onChange={e => handleFileSelect(e, setMarkingSchemeFile, "Marking Scheme")}
                       className="hidden"
                     />
@@ -959,6 +1068,90 @@ Include:
               </div>
             </Card>
 
+            {/* Section: Optional External Video Recommendations */}
+            <Card className="p-6 glass-card border-border/60 space-y-4">
+              <div className="flex items-center justify-between border-b border-border/40 pb-2">
+                <h3 className="font-bold text-sm text-foreground flex items-center gap-2">
+                  <Video className="w-4 h-4 text-primary" />
+                  Recommended Explanation Videos (Optional)
+                </h3>
+                <span className="text-[11px] text-muted-foreground">External URLs only (No video uploads)</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Input
+                  value={newVideoUrl}
+                  onChange={(e) => setNewVideoUrl(e.target.value)}
+                  placeholder="https://www.youtube.com/watch?v=... (YouTube, Vimeo, Khan Academy)"
+                  className="bg-secondary/40 text-xs sm:col-span-2"
+                />
+                <Input
+                  value={newVideoTitle}
+                  onChange={(e) => setNewVideoTitle(e.target.value)}
+                  placeholder="Video title (optional)"
+                  className="bg-secondary/40 text-xs"
+                />
+                <Input
+                  value={newVideoDesc}
+                  onChange={(e) => setNewVideoDesc(e.target.value)}
+                  placeholder="Short description of why this helps"
+                  className="bg-secondary/40 text-xs"
+                />
+              </div>
+
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const check = parseAndValidateExternalVideoUrl(newVideoUrl);
+                  if (!check.valid || !check.normalizedUrl) {
+                    toast.error(check.error || "Please provide a valid external video link.");
+                    return;
+                  }
+                  setVideoLinks((prev) => [
+                    ...prev,
+                    {
+                      url: check.normalizedUrl!,
+                      title: newVideoTitle.trim() || check.platform || "Explanation Video",
+                      description: newVideoDesc.trim(),
+                    },
+                  ]);
+                  setNewVideoUrl("");
+                  setNewVideoTitle("");
+                  setNewVideoDesc("");
+                  toast.success("Video link added to submission.");
+                }}
+                className="text-xs gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Video URL
+              </Button>
+
+              {videoLinks.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  {videoLinks.map((v, i) => (
+                    <div key={i} className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-secondary/30 border border-border/50 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-foreground truncate">{v.title}</p>
+                        <p className="text-[11px] text-primary truncate">{v.url}</p>
+                        {v.description && <p className="text-[11px] text-muted-foreground">{v.description}</p>}
+                      </div>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 text-destructive shrink-0"
+                        onClick={() => setVideoLinks((prev) => prev.filter((_, idx) => idx !== i))}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+
             {/* Submit Button */}
             <div className="flex flex-col sm:flex-row gap-3 justify-end pt-2">
               <Button
@@ -988,6 +1181,8 @@ Include:
               </Button>
             </div>
           </form>
+            </TabsContent>
+          </Tabs>
         )}
 
         {/* AI Answers Review Dialog */}

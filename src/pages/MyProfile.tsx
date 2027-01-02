@@ -12,13 +12,15 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { 
   ArrowLeft, User, Trophy, Mic, GraduationCap, BookOpen, Video, 
-  Crown, Edit2, Save, X, History, TrendingUp, Copy
+  Crown, Edit2, Save, X, History, TrendingUp, Copy, Camera, Loader2
 } from "lucide-react";
 import { toast } from "sonner";
+import { TutorAvatar } from "@/components/tutors/TutorAvatar";
 
 interface Profile {
   id: string;
   name: string;
+  avatar_url?: string | null;
   is_premium: boolean | null;
   rank: number | null;
   followers_count: number | null;
@@ -107,6 +109,7 @@ export default function MyProfile() {
   const [user, setUser] = useState<any>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [isEditing, setIsEditing] = useState(false);
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editGender, setEditGender] = useState("");
@@ -273,6 +276,44 @@ export default function MyProfile() {
     }
   };
 
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !user) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please select an image file (JPG, PNG, or WebP).");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Profile picture must be under 5 MB.");
+      return;
+    }
+    setIsUploadingAvatar(true);
+    try {
+      const ext = file.name.split(".").pop()?.toLowerCase() || "jpg";
+      const filePath = `${user.id}/avatar-${Date.now()}.${ext}`;
+      const { error: uploadErr } = await supabase.storage
+        .from("avatars")
+        .upload(filePath, file, { contentType: file.type, upsert: true });
+      if (uploadErr) throw uploadErr;
+
+      const { data: pubData } = supabase.storage.from("avatars").getPublicUrl(filePath);
+      const avatarUrl = pubData.publicUrl;
+
+      const { error: updateErr } = await (supabase as any)
+        .from("profiles")
+        .update({ avatar_url: avatarUrl })
+        .eq("id", user.id);
+      if (updateErr) throw updateErr;
+
+      setProfile((prev) => (prev ? { ...prev, avatar_url: avatarUrl } : prev));
+      toast.success("Profile picture updated!");
+    } catch (err: any) {
+      toast.error(err.message || "Failed to upload profile picture");
+    } finally {
+      setIsUploadingAvatar(false);
+    }
+  };
+
   const handleSaveProfile = async () => {
     if (!user || !editName.trim()) return;
     
@@ -377,11 +418,30 @@ export default function MyProfile() {
         {/* Profile Header */}
         <Card className="p-6">
           <div className="flex flex-col md:flex-row items-start md:items-center gap-6">
-            <Avatar className="w-24 h-24">
-              <AvatarFallback className="text-3xl bg-primary/10 text-primary">
-                {profile?.name?.charAt(0) || "U"}
-              </AvatarFallback>
-            </Avatar>
+            <div className="relative group shrink-0">
+              <TutorAvatar
+                name={profile?.name || "User"}
+                avatarUrl={profile?.avatar_url}
+                size="xl"
+              />
+              <label
+                title="Upload profile picture"
+                className="absolute -bottom-2 -right-2 w-8 h-8 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-md cursor-pointer hover:bg-primary/90 transition-colors"
+              >
+                {isUploadingAvatar ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Camera className="w-4 h-4" />
+                )}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={handleAvatarUpload}
+                  disabled={isUploadingAvatar}
+                />
+              </label>
+            </div>
             
             <div className="flex-1">
               {isEditing ? (

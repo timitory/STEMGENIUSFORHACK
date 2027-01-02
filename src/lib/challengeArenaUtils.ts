@@ -28,10 +28,12 @@ export function computeRemainingSecondsFromDeadline(
 // Supports: +, -, *, /, decimals, %, unary +/-, parentheses ( )
 // ─────────────────────────────────────────────────────────────────────────────
 
-type CalcToken =
+export type CalcToken =
   | { type: "number"; value: number }
-  | { type: "op"; value: "+" | "-" | "*" | "/" }
+  | { type: "op"; value: "+" | "-" | "*" | "/" | "^" }
   | { type: "percent" }
+  | { type: "factorial" }
+  | { type: "func"; value: string }
   | { type: "lparen" }
   | { type: "rparen" };
 
@@ -42,8 +44,49 @@ export interface CalculatorEvalResult {
   error?: string;
 }
 
+const CALC_FUNCTIONS = new Set([
+  "sin",
+  "cos",
+  "tan",
+  "asin",
+  "acos",
+  "atan",
+  "log",
+  "ln",
+  "sqrt",
+  "cbrt",
+  "abs",
+  "exp",
+]);
+
+function shouldInsertImplicitMultiply(prev: CalcToken | undefined, next: CalcToken): boolean {
+  if (!prev) return false;
+  const prevEndsValue =
+    prev.type === "number" ||
+    prev.type === "rparen" ||
+    prev.type === "percent" ||
+    prev.type === "factorial";
+  const nextStartsValue =
+    next.type === "number" || next.type === "lparen" || next.type === "func";
+  return prevEndsValue && nextStartsValue;
+}
+
+function pushTokenWithImplicitMultiply(tokens: CalcToken[], next: CalcToken) {
+  const prev = tokens[tokens.length - 1];
+  if (shouldInsertImplicitMultiply(prev, next)) {
+    tokens.push({ type: "op", value: "*" });
+  }
+  tokens.push(next);
+}
+
 export function tokenizeCalculatorExpression(raw: string): CalcToken[] {
-  const expr = raw.replace(/×/g, "*").replace(/÷/g, "/").replace(/\s+/g, "");
+  const expr = raw
+    .replace(/×/g, "*")
+    .replace(/÷/g, "/")
+    .replace(/−/g, "-")
+    .replace(/√/g, "sqrt")
+    .replace(/π/g, "pi")
+    .replace(/\s+/g, "");
   if (!expr) throw new Error("Empty expression");
 
   const tokens: CalcToken[] = [];
@@ -64,11 +107,32 @@ export function tokenizeCalculatorExpression(raw: string): CalcToken[] {
       if (numStr === ".") throw new Error("Invalid decimal number");
       const val = Number(numStr);
       if (!Number.isFinite(val)) throw new Error("Number out of range");
-      tokens.push({ type: "number", value: val });
+      pushTokenWithImplicitMultiply(tokens, { type: "number", value: val });
       continue;
     }
 
-    if (ch === "+" || ch === "-" || ch === "*" || ch === "/") {
+    if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z")) {
+      let ident = "";
+      while (i < expr.length && ((expr[i] >= "a" && expr[i] <= "z") || (expr[i] >= "A" && expr[i] <= "Z"))) {
+        ident += expr[i].toLowerCase();
+        i++;
+      }
+      if (ident === "pi") {
+        pushTokenWithImplicitMultiply(tokens, { type: "number", value: Math.PI });
+        continue;
+      }
+      if (ident === "e") {
+        pushTokenWithImplicitMultiply(tokens, { type: "number", value: Math.E });
+        continue;
+      }
+      if (CALC_FUNCTIONS.has(ident)) {
+        pushTokenWithImplicitMultiply(tokens, { type: "func", value: ident });
+        continue;
+      }
+      throw new Error(`Unsupported function "${ident}"`);
+    }
+
+    if (ch === "+" || ch === "-" || ch === "*" || ch === "/" || ch === "^") {
       tokens.push({ type: "op", value: ch });
       i++;
       continue;
@@ -80,8 +144,14 @@ export function tokenizeCalculatorExpression(raw: string): CalcToken[] {
       continue;
     }
 
+    if (ch === "!") {
+      tokens.push({ type: "factorial" });
+      i++;
+      continue;
+    }
+
     if (ch === "(") {
-      tokens.push({ type: "lparen" });
+      pushTokenWithImplicitMultiply(tokens, { type: "lparen" });
       i++;
       continue;
     }
@@ -98,8 +168,25 @@ export function tokenizeCalculatorExpression(raw: string): CalcToken[] {
   return tokens;
 }
 
-export function evaluateCalculatorExpression(raw: string): CalculatorEvalResult {
+function computeFactorial(n: number): number {
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error("Factorial requires a non-negative integer");
+  }
+  if (n > 170) throw new Error("Factorial overflow");
+  let res = 1;
+  for (let k = 2; k <= n; k++) res *= k;
+  return res;
+}
+
+export function evaluateCalculatorExpression(
+  raw: string,
+  options?: { angleMode?: "deg" | "rad" }
+): CalculatorEvalResult {
   try {
+    const angleMode = options?.angleMode ?? "deg";
+    const toRad = (v: number) => (angleMode === "deg" ? (v * Math.PI) / 180 : v);
+    const fromRad = (v: number) => (angleMode === "deg" ? (v * 180) / Math.PI : v);
+
     const tokens = tokenizeCalculatorExpression(raw);
     let pos = 0;
 
@@ -148,16 +235,72 @@ export function evaluateCalculatorExpression(raw: string): CalculatorEvalResult 
         const inner = parseUnary();
         return tok.value === "-" ? -inner : inner;
       }
-      return parsePostfix();
+      return parsePower();
+    };
+
+    const parsePower = (): number => {
+      const base = parsePostfix();
+      const tok = peek();
+      if (tok?.type === "op" && tok.value === "^") {
+        consume();
+        const exponent = parseUnary();
+        const out = Math.pow(base, exponent);
+        if (!Number.isFinite(out)) throw new Error("Result undefined or out of range");
+        return out;
+      }
+      return base;
     };
 
     const parsePostfix = (): number => {
       let val = parsePrimary();
-      while (peek()?.type === "percent") {
-        consume();
-        val = val / 100;
+      while (peek()?.type === "percent" || peek()?.type === "factorial") {
+        const tok = consume();
+        if (tok.type === "percent") {
+          val = val / 100;
+        } else {
+          val = computeFactorial(val);
+        }
       }
       return val;
+    };
+
+    const applyFunc = (fn: string, arg: number): number => {
+      switch (fn) {
+        case "sin":
+          return Math.sin(toRad(arg));
+        case "cos":
+          return Math.cos(toRad(arg));
+        case "tan": {
+          const rad = toRad(arg);
+          if (Math.abs(Math.cos(rad)) < 1e-12) throw new Error("tan undefined at 90°/270°");
+          return Math.tan(rad);
+        }
+        case "asin":
+          if (arg < -1 || arg > 1) throw new Error("asin domain is [-1, 1]");
+          return fromRad(Math.asin(arg));
+        case "acos":
+          if (arg < -1 || arg > 1) throw new Error("acos domain is [-1, 1]");
+          return fromRad(Math.acos(arg));
+        case "atan":
+          return fromRad(Math.atan(arg));
+        case "log":
+          if (arg <= 0) throw new Error("log domain requires positive value");
+          return Math.log10(arg);
+        case "ln":
+          if (arg <= 0) throw new Error("ln domain requires positive value");
+          return Math.log(arg);
+        case "sqrt":
+          if (arg < 0) throw new Error("Square root of negative number is not real");
+          return Math.sqrt(arg);
+        case "cbrt":
+          return Math.cbrt(arg);
+        case "abs":
+          return Math.abs(arg);
+        case "exp":
+          return Math.exp(arg);
+        default:
+          throw new Error(`Unsupported function "${fn}"`);
+      }
     };
 
     const parsePrimary = (): number => {
@@ -166,6 +309,20 @@ export function evaluateCalculatorExpression(raw: string): CalculatorEvalResult 
       if (tok.type === "number") {
         consume();
         return tok.value;
+      }
+      if (tok.type === "func") {
+        consume();
+        if (peek()?.type === "lparen") {
+          consume();
+          const arg = parseExpression();
+          if (peek()?.type !== "rparen") {
+            throw new Error(`Missing closing parenthesis after ${tok.value}(`);
+          }
+          consume();
+          return applyFunc(tok.value, arg);
+        }
+        const arg = parseUnary();
+        return applyFunc(tok.value, arg);
       }
       if (tok.type === "lparen") {
         consume();
@@ -179,10 +336,11 @@ export function evaluateCalculatorExpression(raw: string): CalculatorEvalResult 
       throw new Error("Invalid expression syntax");
     };
 
-    const result = parseExpression();
+    const rawResult = parseExpression();
     if (pos < tokens.length) {
       throw new Error("Unexpected trailing tokens");
     }
+    const result = Math.abs(rawResult) < 1e-13 ? 0 : rawResult;
     if (!Number.isFinite(result)) {
       throw new Error("Result is undefined or infinite");
     }

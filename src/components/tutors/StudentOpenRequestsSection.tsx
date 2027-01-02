@@ -48,6 +48,7 @@ import {
 } from "@/types/tutorMarketplace";
 import { CreateOpenRequestDialog } from "./CreateOpenRequestDialog";
 import { ProposalThreadDialog } from "./ProposalThreadDialog";
+import { TutorAvatar } from "./TutorAvatar";
 
 interface StudentOpenRequestsSectionProps {
   studentId: string;
@@ -415,26 +416,33 @@ export function StudentOpenRequestsSection({
                     }`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-sm text-foreground flex items-center gap-1">
-                            {tutorName}
-                            <ShieldCheck className="w-4 h-4 text-emerald-500" />
-                          </span>
-                          <Badge variant="outline" className="text-[10px] text-amber-400 border-amber-400/30 gap-0.5">
-                            <Star className="w-3 h-3 fill-amber-400" />
-                            {Number(tutor?.rating_average || 5).toFixed(1)}
-                          </Badge>
-                          <Badge variant="secondary" className="text-[10px] capitalize">
-                            {prop.status}
-                          </Badge>
-                          {!prop.is_within_budget && (
-                            <Badge variant="outline" className="text-[10px] text-amber-400 border-amber-400/40">
-                              Above initial budget
+                      <div className="flex items-start gap-3.5">
+                        <TutorAvatar
+                          name={tutorName}
+                          avatarUrl={tutor?.profiles?.avatar_url}
+                          size="md"
+                          verified
+                        />
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-sm text-foreground">
+                              {tutorName}
+                            </span>
+                            <Badge variant="outline" className="text-[10px] text-amber-400 border-amber-400/30 gap-0.5">
+                              <Star className="w-3 h-3 fill-amber-400" />
+                              {Number(tutor?.rating_average || 5).toFixed(1)}
                             </Badge>
-                          )}
+                            <Badge variant="secondary" className="text-[10px] capitalize">
+                              {prop.status}
+                            </Badge>
+                            {!prop.is_within_budget && (
+                              <Badge variant="outline" className="text-[10px] text-amber-400 border-amber-400/40">
+                                Above initial budget
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground">{tutor?.headline}</p>
                         </div>
-                        <p className="text-xs text-muted-foreground">{tutor?.headline}</p>
                       </div>
 
                       <div className="text-left sm:text-right shrink-0">

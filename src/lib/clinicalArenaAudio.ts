@@ -13,6 +13,7 @@ class ClinicalArenaAudioController {
   private userVolume = 0.7; // 0..1
   private isDucked = false;
   private activeMusicKey: string | null = null;
+  private activeTrackBaseVolume = 0.35;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === "undefined") return null;
@@ -54,14 +55,22 @@ class ClinicalArenaAudioController {
 
   private effectiveMusicGain(settings?: Partial<ArenaAudioSettings>): number {
     if (this.userMuted) return 0;
-    const base = settings?.music_volume ?? 0.35;
+    const base = settings?.music_volume ?? this.activeTrackBaseVolume;
     const duckFactor = this.isDucked && (settings?.duck_during_speech ?? true) ? 0.25 : 1;
     return Math.max(0, Math.min(1, base * this.userVolume * duckFactor));
   }
 
   private syncMusicVolume() {
     if (this.musicAudioEl) {
-      this.musicAudioEl.volume = this.userMuted ? 0 : Math.max(0, Math.min(1, 0.35 * this.userVolume * (this.isDucked ? 0.25 : 1)));
+      this.musicAudioEl.volume = this.userMuted
+        ? 0
+        : Math.max(
+            0,
+            Math.min(
+              1,
+              this.activeTrackBaseVolume * this.userVolume * (this.isDucked ? 0.25 : 1)
+            )
+          );
     }
   }
 
@@ -174,6 +183,7 @@ class ClinicalArenaAudioController {
     }
 
     const key = settings.music_track === "custom" ? `custom:${settings.custom_music_url || ""}` : `synth:${settings.music_track}`;
+    this.activeTrackBaseVolume = settings.music_volume ?? 0.35;
     if (this.activeMusicKey === key) {
       const vol = this.effectiveMusicGain(settings);
       if (this.musicAudioEl) {

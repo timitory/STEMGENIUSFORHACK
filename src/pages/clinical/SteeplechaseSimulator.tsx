@@ -28,6 +28,10 @@ import { ImageAnnotationEditor, type AnnotatedStationBundle } from "@/components
 import { ClinicalTimerHeader } from "@/components/clinical/ClinicalTimerHeader";
 import { SpecimenMediaViewer } from "@/components/clinical/SpecimenMediaViewer";
 import { StationQuestionInput, StationResponseValue } from "@/components/clinical/StationQuestionInput";
+import {
+  isSteeplechaseEligibleSubject,
+  STEEPLECHASE_ELIGIBLE_SUBJECTS,
+} from "@/lib/academicTaxonomy";
 import { ClinicalAttemptResultsView } from "@/components/clinical/ClinicalAttemptResultsView";
 import { ClinicalDisclaimerBanner } from "@/components/clinical/ClinicalDisclaimerBanner";
 import {
@@ -55,7 +59,11 @@ export default function SteeplechaseSimulator() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const attemptIdParam = searchParams.get("attemptId");
-  const initialSubject = searchParams.get("subject") || "all";
+  const initialSubjectParam = searchParams.get("subject") || "all";
+  const safeInitialSubject =
+    initialSubjectParam === "all" || isSteeplechaseEligibleSubject(initialSubjectParam)
+      ? initialSubjectParam
+      : "Anatomy";
   const initialTopic = searchParams.get("topic") || "all";
 
   const [profile, setProfile] = useState<UserProfileHeader | null>(null);
@@ -65,14 +73,15 @@ export default function SteeplechaseSimulator() {
 
   // Setup state
   const [templates, setTemplates] = useState<ClinicalTemplate[]>([]);
+  const [templateDisciplineFilter, setTemplateDisciplineFilter] = useState<string>("all");
   const [subjects, setSubjects] = useState<string[]>([]);
   const [topicsBySubject, setTopicsBySubject] = useState<Record<string, string[]>>({});
   const [faculty, setFaculty] = useState("All Faculties");
-  const [subject, setSubject] = useState(initialSubject);
+  const [subject, setSubject] = useState(safeInitialSubject);
   const [topic, setTopic] = useState(initialTopic);
   const [difficulty, setDifficulty] = useState("mixed");
-  const [stationCount, setStationCount] = useState("5");
-  const [stationSeconds, setStationSeconds] = useState("45");
+  const [stationCount, setStationCount] = useState("15");
+  const [stationSeconds, setStationSeconds] = useState("60");
   const [mode, setMode] = useState<ClinicalExamMode>("mock_exam");
   const [allowRevisit, setAllowRevisit] = useState(false);
 
@@ -132,7 +141,13 @@ export default function SteeplechaseSimulator() {
         setServerOffsetMs(offset);
         setProfile(profRes.data);
         setTemplates(tplData);
-        setSubjects(meta.subjects);
+        const filteredSubjects = (meta.subjects || []).filter((s) =>
+          isSteeplechaseEligibleSubject(s)
+        );
+        const combinedSubjects = Array.from(
+          new Set(["Anatomy", ...filteredSubjects, ...STEEPLECHASE_ELIGIBLE_SUBJECTS])
+        );
+        setSubjects(filteredSubjects.length > 0 ? filteredSubjects : combinedSubjects.slice(0, 10));
         setTopicsBySubject(meta.topicsBySubject);
         setImageAssets(imgs);
 
@@ -594,14 +609,49 @@ export default function SteeplechaseSimulator() {
 
           {/* Curated Published Steeplechase Templates */}
           <div className="lg:col-span-7 space-y-3">
-            <h2 className="text-base font-bold text-foreground">Curated Steeplechase Circuits</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-foreground">
+                Curated Sectionalised Steeplechase Circuits
+              </h2>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { key: "all", label: "All Sections" },
+                  { key: "Gross Anatomy", label: "Gross Anatomy" },
+                  { key: "Histology", label: "Histology" },
+                  { key: "Embryology", label: "Embryology" },
+                ].map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setTemplateDisciplineFilter(tab.key)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                      templateDisciplineFilter === tab.key
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-card text-muted-foreground border-border/60 hover:text-foreground"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 gap-3">
-              {templates.map((tpl) => (
+              {templates
+                .filter(
+                  (tpl) =>
+                    templateDisciplineFilter === "all" ||
+                    tpl.subject.toLowerCase() === templateDisciplineFilter.toLowerCase()
+                )
+                .map((tpl) => (
                 <Card key={tpl.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-primary/40 transition-colors">
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="outline" className="text-[10px]">{tpl.subject}</Badge>
                       {tpl.topic && <Badge variant="secondary" className="text-[10px]">{tpl.topic}</Badge>}
+                      <Badge className="text-[10px] bg-emerald-500/15 text-emerald-400 border-emerald-500/30">
+                        100% Image-Backed
+                      </Badge>
                       <Badge className="text-[10px] capitalize bg-primary/15 text-primary border-primary/30">
                         {tpl.difficulty}
                       </Badge>
@@ -609,7 +659,7 @@ export default function SteeplechaseSimulator() {
                     <h3 className="text-sm sm:text-base font-bold text-foreground">{tpl.title}</h3>
                     <p className="text-xs text-muted-foreground leading-relaxed">{tpl.description}</p>
                     <p className="text-[11px] text-muted-foreground font-mono">
-                      {tpl.total_stations} stations • {tpl.default_station_seconds}s/station • Pass {tpl.pass_mark_percent}%
+                      {tpl.total_stations} image stations • {tpl.default_station_seconds}s/station • Pass {tpl.pass_mark_percent}%
                     </p>
                   </div>
                   <Button

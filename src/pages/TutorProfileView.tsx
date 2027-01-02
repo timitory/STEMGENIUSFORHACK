@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { fetchTutorById, createLessonBooking, verifyBookingPayment, fetchTutorReviews, initiateTutorStripeCheckout, verifyTutorBookingAfterCheckout } from "@/lib/tutorService";
+import { TutorAvatar } from "@/components/tutors/TutorAvatar";
 import { DURATION_PRESET_MINUTES } from "@/lib/classroomTiming";
 import { TutorProfile, TutorReview } from "@/types/tutorMarketplace";
 
@@ -215,10 +216,13 @@ export default function TutorProfileView() {
           {/* Profile Overview Card */}
           <Card className="p-6 sm:p-8 glass-card border-border/80 relative overflow-hidden">
             <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-              <div className="flex items-start gap-4">
-                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-primary/20 border-2 border-primary/40 flex items-center justify-center font-bold text-2xl text-primary shrink-0 glow-primary">
-                  {tutor.profiles?.name?.charAt(0) || "T"}
-                </div>
+              <div className="flex items-start gap-4 sm:gap-5">
+                <TutorAvatar
+                  name={tutor.profiles?.name}
+                  avatarUrl={tutor.profiles?.avatar_url}
+                  size="xl"
+                  verified={tutor.verification_status === "verified"}
+                />
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-2">
                     <h1 className="text-xl sm:text-2xl font-bold text-foreground">

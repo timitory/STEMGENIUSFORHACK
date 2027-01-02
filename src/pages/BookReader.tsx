@@ -2,8 +2,11 @@ import { useState, useEffect } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft, Download, ShoppingCart, Truck, Lock, Eye, Star, Package,
-  ShieldCheck, Store, Plus, Minus, ChevronRight, CheckCircle2, RotateCcw, Clock, Share2, LogIn, UserPlus
+  ShieldCheck, Store, Plus, Minus, ChevronRight, CheckCircle2, RotateCcw, Clock, Share2, LogIn, UserPlus, Sparkles
 } from "lucide-react";
+import { PDFDocumentReader } from "@/components/pastQuestions/PDFDocumentReader";
+import { VideoRecommendationsPanel } from "@/components/library/VideoRecommendationsPanel";
+import { saveReadingProgress } from "@/lib/pdfReadingService";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -48,6 +51,7 @@ export default function BookReader() {
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [interactivePdfOpen, setInteractivePdfOpen] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [authPromptOpen, setAuthPromptOpen] = useState(false);
   const [cartCount, setCartCount] = useState(() => getCartItems().reduce((s, i) => s + i.quantity, 0));
@@ -171,6 +175,23 @@ export default function BookReader() {
       setHasPurchased(hasAccess);
       if (bookData.pdf_url && (hasAccess || (!bookData.is_free && !bookData.requires_delivery))) {
         await loadContentUrl(bookData);
+      }
+
+      if (user?.id && bookData?.pdf_url) {
+        void saveReadingProgress({
+          userId: user.id,
+          resourceType: "book",
+          resourceId: resolvedBookId,
+          docType: "question",
+          resourceTitle: bookData.title,
+          resourceSubtitle: sellerProfile?.name || "Marketplace Author",
+          subject: bookData.category || "Textbook",
+          coverImageUrl: bookData.cover_image_url || null,
+          documentUrl: null,
+          lastPage: 1,
+          totalPages: 1,
+          scrollOffsetRatio: 0,
+        });
       }
     } catch {
       toast.error("Failed to load listing details");
@@ -601,15 +622,42 @@ export default function BookReader() {
               )}
               {pdfUrl && (
                 <Card className="p-5 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-bold text-sm">{hasPurchased || book.is_free ? "Full Content Viewer" : "Preview"}</h3>
-                    {!hasPurchased && !book.is_free && <Badge variant="outline" className="text-xs"><Lock className="w-3 h-3 mr-1" /> Preview Mode</Badge>}
+                    <div className="flex items-center gap-2">
+                      {(hasPurchased || book.is_free) && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => setInteractivePdfOpen(true)}
+                          className="h-8 text-xs gap-1.5"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Open Interactive AI &amp; Annotation Reader
+                        </Button>
+                      )}
+                      {!hasPurchased && !book.is_free && <Badge variant="outline" className="text-xs"><Lock className="w-3 h-3 mr-1" /> Preview Mode</Badge>}
+                    </div>
                   </div>
                   <div className="aspect-[16/10] bg-muted rounded-lg overflow-hidden relative">
                     <iframe src={hasPurchased || book.is_free ? pdfUrl : `${pdfUrl}#page=1`} className="w-full h-full" title="Content" />
                   </div>
                 </Card>
               )}
+              <VideoRecommendationsPanel
+                resourceType="book"
+                resourceId={book.id}
+                resourceTitle={book.title}
+              />
+            </TabsContent>
+          )}
+          {!pdfUrl && !book.video_url && !book.audio_url && (
+            <TabsContent value="preview" className="space-y-4">
+              <VideoRecommendationsPanel
+                resourceType="book"
+                resourceId={book.id}
+                resourceTitle={book.title}
+              />
             </TabsContent>
           )}
 
@@ -785,6 +833,45 @@ export default function BookReader() {
 
       {hasPurchased && purchaseRecord && currentUserId && currentUserId !== book.author_id && (
         <OrderChat purchaseId={purchaseRecord.id} currentUserId={currentUserId} otherUserName={sellerName} />
+      )}
+
+      {pdfUrl && (
+        <PDFDocumentReader
+          isOpen={interactivePdfOpen}
+          onClose={() => setInteractivePdfOpen(false)}
+          resourceType="book"
+          isPremium={hasPurchased || book.is_free}
+          collection={{
+            id: book.id,
+            institution_id: null,
+            programme_id: null,
+            exam_structure_id: null,
+            course_id: null,
+            title: book.title,
+            compiler_name: sellerName || "Marketplace Author",
+            description: book.description || null,
+            academic_level: null,
+            subject: book.category || "Textbook",
+            course_code: null,
+            start_year: new Date().getFullYear(),
+            end_year: null,
+            supported_formats: ["PDF"],
+            total_questions: 0,
+            document_url: pdfUrl,
+            document_path: null,
+            answers_document_url: null,
+            marking_scheme_document_url: null,
+            cover_image_url: book.cover_image_url || null,
+            cover_image_path: null,
+            has_answers: false,
+            has_marking_scheme: false,
+            attribution_info: null,
+            is_verified: true,
+            is_published: true,
+            views_count: 0,
+            created_at: book.created_at || new Date().toISOString(),
+          }}
+        />
       )}
     </div>
   );

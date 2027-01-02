@@ -1,5 +1,10 @@
 import { supabase } from "@/integrations/supabase/client";
 import {
+  isCollectionInSecondaryLibrary,
+  isCollectionInUniversityLibrary,
+  isSubjectValidForCategory,
+} from "./academicTaxonomy";
+import {
   ExamType,
   Institution,
   ExamDepartment,
@@ -129,7 +134,15 @@ export async function fetchPastQuestions(
     return [];
   }
 
-  const questions = (data || []) as unknown as PastQuestion[];
+  let questions = (data || []) as unknown as PastQuestion[];
+
+  // Enforce academic category / subject boundary integrity when exam type filter is set
+  if (filters.examTypeId && !filters.collectionId) {
+    questions = questions.filter((q) => {
+      const code = (q as any).exam_types?.code;
+      return !code || isSubjectValidForCategory(q.subject, code);
+    });
+  }
 
   // If user is logged in, attach bookmark status
   if (userId && questions.length > 0) {
@@ -564,6 +577,7 @@ export async function getPastQuestionCollections(filters: {
   courseId?: string;
   academicLevel?: string;
   searchQuery?: string;
+  libraryScope?: "university" | "secondary" | "all";
 } = {}): Promise<PastQuestionCollection[]> {
   let query = supabase
     .from("past_question_collections")
@@ -606,7 +620,14 @@ export async function getPastQuestionCollections(filters: {
     return [];
   }
 
-  return (data || []) as unknown as PastQuestionCollection[];
+  const list = (data || []) as unknown as PastQuestionCollection[];
+  if (filters.libraryScope === "university") {
+    return list.filter((c) => isCollectionInUniversityLibrary(c as any));
+  }
+  if (filters.libraryScope === "secondary") {
+    return list.filter((c) => isCollectionInSecondaryLibrary(c as any));
+  }
+  return list;
 }
 
 /**
@@ -713,6 +734,7 @@ export async function adminCreateUniversityCourse(
 export async function adminCreateCollection(
   colData: Partial<PastQuestionCollection>
 ): Promise<PastQuestionCollection> {
+  const { data: { user } } = await supabase.auth.getUser();
   const { data, error } = await supabase
     .from("past_question_collections")
     .insert({
@@ -733,8 +755,12 @@ export async function adminCreateCollection(
       has_answers: colData.has_answers ?? true,
       has_marking_scheme: colData.has_marking_scheme ?? true,
       attribution_info: colData.attribution_info,
+      cover_image_url: colData.cover_image_url || null,
+      cover_image_path: colData.cover_image_path || null,
+      library_category: colData.library_category || "university",
       is_verified: true,
-      is_published: true,
+      is_published: colData.is_published ?? true,
+      created_by: colData.created_by ?? user?.id ?? null,
     })
     .select("*")
     .single();

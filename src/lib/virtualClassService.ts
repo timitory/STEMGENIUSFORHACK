@@ -18,7 +18,7 @@ export async function fetchVirtualClasses(userId?: string): Promise<VirtualClass
     .select(
       `
       *,
-      host:host_id (name),
+      host:host_id (name, avatar_url),
       exam_types (*),
       institutions (*),
       class_recordings (*)
@@ -65,7 +65,7 @@ export async function fetchClassByRoomId(
     .select(
       `
       *,
-      host:host_id (name),
+      host:host_id (name, avatar_url),
       exam_types (*),
       institutions (*),
       class_recordings (*)

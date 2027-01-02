@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { isClinicalPracticalEligibleSubject } from "./academicTaxonomy";
 import {
   ClinicalAttemptBundle,
   ClinicalCaseInvestigationItem,
@@ -137,6 +138,7 @@ export async function fetchAvailableSubjectsAndTopics(): Promise<{
 
   ((data || []) as Array<{ subject?: string; topic?: string }>).forEach((row) => {
     if (!row.subject) return;
+    if (!isClinicalPracticalEligibleSubject(row.subject)) return;
     subjectsSet.add(row.subject);
     if (!topicsBySubject[row.subject]) topicsBySubject[row.subject] = new Set<string>();
     if (row.topic) topicsBySubject[row.subject].add(row.topic);
@@ -147,8 +149,16 @@ export async function fetchAvailableSubjectsAndTopics(): Promise<{
     mapped[k] = Array.from(v).sort();
   });
 
+  // Sort with Anatomy / Human Anatomy prioritised at the top
+  const sortedSubjects = Array.from(subjectsSet).sort((a, b) => {
+    const aIsAnat = a.toLowerCase().includes("anatomy") ? 0 : 1;
+    const bIsAnat = b.toLowerCase().includes("anatomy") ? 0 : 1;
+    if (aIsAnat !== bIsAnat) return aIsAnat - bIsAnat;
+    return a.localeCompare(b);
+  });
+
   return {
-    subjects: Array.from(subjectsSet).sort(),
+    subjects: sortedSubjects,
     topicsBySubject: mapped,
   };
 }

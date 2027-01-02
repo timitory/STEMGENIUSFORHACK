@@ -314,7 +314,7 @@ export async function updateTutoringRequestStatus(
 export async function fetchProposalsForRequest(requestId: string): Promise<TutoringProposal[]> {
   const { data, error } = await db
     .from("tutoring_proposals")
-    .select("*, tutor_profiles(*, profiles:user_id(name))")
+    .select("*, tutor_profiles(*, profiles:user_id(name, avatar_url))")
     .eq("request_id", requestId)
     .order("created_at", { ascending: false });
   if (error) {
@@ -374,7 +374,7 @@ export async function submitTutorProposal(params: {
       counter_offer_notes: params.counterOfferNotes?.trim() || null,
       status: "submitted",
     })
-    .select("*, tutor_profiles(*, profiles:user_id(name))")
+    .select("*, tutor_profiles(*, profiles:user_id(name, avatar_url))")
     .single();
 
   if (error || !data) {
@@ -505,7 +505,7 @@ export async function fetchUserProgrammes(
 ): Promise<TutoringProgramme[]> {
   let query = db
     .from("tutoring_programmes")
-    .select("*, tutor_profiles(*, profiles:user_id(name)), student:student_id(name), tutoring_programme_sessions(*)")
+    .select("*, tutor_profiles(*, profiles:user_id(name, avatar_url)), student:student_id(name), tutoring_programme_sessions(*)")
     .order("created_at", { ascending: false });
 
   if (role === "student") {
@@ -647,7 +647,7 @@ export async function recommendTutorsForRequest(
 ): Promise<TutorProfile[]> {
   const { data } = await supabase
     .from("tutor_profiles")
-    .select("*, profiles:user_id(name), tutor_availability(*)")
+    .select("*, profiles:user_id(name, avatar_url), tutor_availability(*)")
     .eq("verification_status", "verified")
     .eq("is_active", true);
   const all = (data || []) as unknown as TutorProfile[];
@@ -677,8 +677,8 @@ export async function recommendTutorsForRequest(
 export async function adminFetchOpenRequestsData() {
   const [reqRes, propRes, progRes, fundRes, dispRes, policyRes, logsRes] = await Promise.all([
     db.from("tutoring_requests").select("*, student:student_id(name), tutoring_request_schedules(*)").order("created_at", { ascending: false }).limit(100),
-    db.from("tutoring_proposals").select("*, tutor_profiles(*, profiles:user_id(name)), tutoring_requests(title, reference_code)").order("created_at", { ascending: false }).limit(100),
-    db.from("tutoring_programmes").select("*, tutor_profiles(*, profiles:user_id(name)), student:student_id(name), tutoring_programme_sessions(*)").order("created_at", { ascending: false }).limit(60),
+    db.from("tutoring_proposals").select("*, tutor_profiles(*, profiles:user_id(name, avatar_url)), tutoring_requests(title, reference_code)").order("created_at", { ascending: false }).limit(100),
+    db.from("tutoring_programmes").select("*, tutor_profiles(*, profiles:user_id(name, avatar_url)), student:student_id(name), tutoring_programme_sessions(*)").order("created_at", { ascending: false }).limit(60),
     db.from("tutoring_funding_records").select("*").order("created_at", { ascending: false }).limit(100),
     db.from("tutoring_disputes").select("*").order("created_at", { ascending: false }).limit(60),
     db.from("tutoring_platform_settings").select("*").eq("key", "open_requests_policy").maybeSingle(),

@@ -1552,32 +1552,54 @@ export function ArenaSessionWizard({
               </Button>
             </div>
             <div>
-              <Label className="text-xs mb-1 block">Upload Custom Music (MP3/WAV/OGG)</Label>
-              <label className="flex items-center justify-center gap-1.5 h-9 px-3 rounded-md border border-dashed border-primary/50 cursor-pointer hover:bg-primary/5">
-                <Upload className="w-3.5 h-3.5 text-primary" />
-                <span>{audioSettings.custom_music_url ? "Replace Track" : "Upload Audio"}</span>
-                <input
-                  type="file"
-                  accept=".mp3,.wav,.ogg,audio/*"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    try {
-                      const url = await uploadArenaAudioFile(file);
+              <Label className="text-xs mb-1 block">Upload Custom Music (MP3/WAV/OGG/M4A)</Label>
+              <div className="flex items-center gap-2">
+                <label className="flex-1 flex items-center justify-center gap-1.5 h-9 px-3 rounded-md border border-dashed border-primary/50 cursor-pointer hover:bg-primary/5 text-xs">
+                  <Upload className="w-3.5 h-3.5 text-primary" />
+                  <span>{audioSettings.custom_music_url ? "Replace Track" : "Upload Audio"}</span>
+                  <input
+                    type="file"
+                    accept=".mp3,.wav,.ogg,.m4a,.aac,.webm,audio/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      try {
+                        const url = await uploadArenaAudioFile(file);
+                        setAudioSettings((a) => ({
+                          ...a,
+                          music_track: "custom",
+                          music_enabled: true,
+                          custom_music_url: url,
+                        }));
+                        toast.success(`Custom background audio "${file.name}" uploaded!`);
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : "Audio upload failed");
+                      }
+                    }}
+                  />
+                </label>
+                {audioSettings.custom_music_url && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-9 px-2 text-xs text-destructive"
+                    onClick={() =>
                       setAudioSettings((a) => ({
                         ...a,
-                        music_track: "custom",
-                        music_enabled: true,
-                        custom_music_url: url,
-                      }));
-                      toast.success("Custom background audio uploaded!");
-                    } catch (err: any) {
-                      toast.error(err.message || "Audio upload failed");
+                        music_track: "calm_focus",
+                        custom_music_url: null,
+                      }))
                     }
-                  }}
-                />
-              </label>
+                  >
+                    Clear
+                  </Button>
+                )}
+              </div>
+              {audioSettings.custom_music_url && (
+                <audio controls src={audioSettings.custom_music_url} className="w-full h-8 mt-2" />
+              )}
             </div>
           </div>
 

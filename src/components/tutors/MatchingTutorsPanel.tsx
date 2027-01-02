@@ -15,6 +15,7 @@ import {
   matchTutorsToContent,
   type MatchedTutorResult,
 } from "@/lib/tutorMatcher";
+import { TutorAvatar } from "@/components/tutors/TutorAvatar";
 
 interface MatchingTutorsPanelProps {
   subject?: string | null;
@@ -158,14 +159,16 @@ export function MatchingTutorsPanel({
             >
               <div className="space-y-2">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-full bg-primary/15 text-primary font-bold text-xs flex items-center justify-center shrink-0">
-                      {tutorName.charAt(0).toUpperCase()}
-                    </div>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <TutorAvatar
+                      name={tutorName}
+                      avatarUrl={tutor.profiles?.avatar_url}
+                      size="md"
+                      verified={tutor.verification_status === "verified"}
+                    />
                     <div className="min-w-0">
-                      <p className="text-xs sm:text-sm font-bold text-foreground truncate flex items-center gap-1">
+                      <p className="text-sm font-bold text-foreground truncate">
                         {tutorName}
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                       </p>
                       <p className="text-[11px] text-muted-foreground truncate">
                         {tutor.experience_years || 1}+ yrs exp • {tutor.total_sessions_completed || 0} sessions

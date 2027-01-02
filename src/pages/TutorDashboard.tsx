@@ -8,11 +8,12 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
-import { 
+import {
   GraduationCap, Calendar, DollarSign, Clock, Star, Video, 
   ShieldCheck, ArrowRight, CheckCircle2, AlertCircle, Building2, 
-  Send, Users, BookOpen, Loader2, Bell, Sparkles, Layers
+  Send, Users, BookOpen, Loader2, Bell, Sparkles, Layers, Camera
 } from "lucide-react";
+import { TutorAvatar } from "@/components/tutors/TutorAvatar";
 import { toast } from "sonner";
 import { 
   checkUserTutorStatus, 
@@ -51,6 +52,7 @@ export default function TutorDashboard() {
   const [accountNumber, setAccountNumber] = useState("");
   const [accountName, setAccountName] = useState("");
   const [isUpdatingBank, setIsUpdatingBank] = useState(false);
+  const [uploadingHeadshot, setUploadingHeadshot] = useState(false);
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [, setClockTick] = useState(0);
 
@@ -138,6 +140,41 @@ export default function TutorDashboard() {
     }
   };
 
+  const handleUploadHeadshot = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !user?.id) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      toast.error("Please choose a JPG, PNG, or WebP photo.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Headshot must be smaller than 5 MB.");
+      return;
+    }
+    setUploadingHeadshot(true);
+    try {
+      const ext = file.name.split(".").pop()?.toLowerCase() || "jpg";
+      const filePath = `${user.id}/tutor-headshot-${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage
+        .from("avatars")
+        .upload(filePath, file, { contentType: file.type, upsert: true });
+      if (upErr) throw upErr;
+      const { data: urlData } = supabase.storage.from("avatars").getPublicUrl(filePath);
+      const { error: profErr } = await supabase
+        .from("profiles")
+        .update({ avatar_url: urlData.publicUrl })
+        .eq("id", user.id);
+      if (profErr) throw profErr;
+      setProfile((prev: any) => ({ ...prev, avatar_url: urlData.publicUrl }));
+      toast.success("Professional headshot updated!");
+    } catch (err: any) {
+      toast.error(err?.message || "Could not upload headshot.");
+    } finally {
+      setUploadingHeadshot(false);
+    }
+  };
+
   if (loading || !tutor) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
@@ -159,20 +196,46 @@ export default function TutorDashboard() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
           {/* Top Banner */}
           <div className="glass-card p-6 sm:p-8 rounded-2xl border border-border/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2">
-                <Badge className="bg-primary/20 text-primary border-primary/30 text-xs">
-                  <ShieldCheck className="w-3.5 h-3.5 mr-1" />
-                  Verified STEM Tutor
-                </Badge>
-                <span className="text-xs text-muted-foreground">Rating: {tutor.rating_average} ★</span>
+            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5">
+              <div className="flex flex-col items-center gap-2 shrink-0">
+                <TutorAvatar
+                  name={profile?.name || "Tutor"}
+                  avatarUrl={profile?.avatar_url}
+                  size="xl"
+                  verified
+                />
+                <label className="inline-flex items-center gap-1 cursor-pointer text-[11px] font-semibold text-primary hover:underline">
+                  {uploadingHeadshot ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Camera className="w-3 h-3" />
+                  )}
+                  <span>{profile?.avatar_url ? "Change Headshot" : "Upload Headshot"}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    disabled={uploadingHeadshot}
+                    onChange={handleUploadHeadshot}
+                  />
+                </label>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground">
-                Tutor Command Center
-              </h1>
-              <p className="text-xs sm:text-sm text-muted-foreground">
-                Manage your scheduled lessons, student attendance, wallet payouts, and feedback.
-              </p>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <Badge className="bg-primary/20 text-primary border-primary/30 text-xs">
+                    <ShieldCheck className="w-3.5 h-3.5 mr-1" />
+                    Verified STEM Tutor
+                  </Badge>
+                  <span className="text-xs text-muted-foreground">Rating: {tutor.rating_average} ★</span>
+                </div>
+                <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground">
+                  Tutor Command Center
+                </h1>
+                <p className="text-xs sm:text-sm text-muted-foreground">
+                  Manage your scheduled lessons, student attendance, wallet payouts, and feedback.
+                </p>
+              </div>
             </div>
 
             <Button

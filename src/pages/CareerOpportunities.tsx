@@ -2,6 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import heroOpportunitiesImg from "@/assets/hero-opportunities.jpg";
 import { PageHeroBanner } from "@/components/PageHeroBanner";
+import {
+  OpportunityDetailView,
+  type DetailedOpportunity,
+} from "@/components/opportunities/OpportunityDetailView";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,30 +43,7 @@ const CATEGORIES = [
 
 const SAVED_OPPS_KEY = "stemgenius_saved_opportunities_v1";
 
-interface Opportunity {
-  id: string;
-  creator_id: string;
-  title: string;
-  description: string | null;
-  category: string;
-  organization: string | null;
-  location: string | null;
-  is_remote: boolean;
-  deadline: string | null;
-  start_date: string | null;
-  end_date: string | null;
-  external_url: string | null;
-  has_in_app_form: boolean;
-  form_fields: any;
-  eligibility: string | null;
-  prize_amount: number;
-  is_approved: boolean;
-  is_active: boolean;
-  views_count: number;
-  applications_count: number;
-  tags: string[];
-  created_at: string;
-}
+type Opportunity = DetailedOpportunity;
 
 interface Application {
   id: string;
@@ -109,18 +90,21 @@ export default function CareerOpportunities() {
   // Post opportunity modal
   const [showPostDialog, setShowPostDialog] = useState(false);
   const [postForm, setPostForm] = useState({
-    title: "", description: "", category: "event" as string, organization: "",
-    location: "", is_remote: false, deadline: "", start_date: "", end_date: "",
-    external_url: "", has_in_app_form: false, eligibility: "", prize_amount: 0, tags: ""
+    title: "", description: "", category: "scholarship" as string, organization: "",
+    location: "", country: "", is_remote: false, deadline: "", start_date: "", end_date: "",
+    external_url: "", has_in_app_form: false, eligibility: "", prize_amount: 0,
+    funding_type: "partial_funding", currency: "USD", study_level: "Undergraduate / MBBS",
+    benefits: "", required_documents: "", application_steps: "", contact_email: "",
+    banner_image_url: "", tags: ""
   });
   const [isPosting, setIsPosting] = useState(false);
 
-  // Apply & Detail modals
+  // Apply & Detail state (dedicated detail workspace view)
   const [showApplyDialog, setShowApplyDialog] = useState(false);
   const [selectedOpportunity, setSelectedOpportunity] = useState<Opportunity | null>(null);
   const [applicationData, setApplicationData] = useState<Record<string, string>>({});
   const [isApplying, setIsApplying] = useState(false);
-  const [showDetailDialog, setShowDetailDialog] = useState(false);
+  const [showDetailView, setShowDetailView] = useState(false);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -211,15 +195,33 @@ export default function CareerOpportunities() {
           : [],
         eligibility: postForm.eligibility.trim() || null,
         prize_amount: postForm.prize_amount || 0,
+        funding_type: postForm.funding_type || null,
+        currency: postForm.currency || "USD",
+        study_level: postForm.study_level.trim() || null,
+        country: postForm.country.trim() || null,
+        benefits: postForm.benefits
+          ? postForm.benefits.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean)
+          : [],
+        required_documents: postForm.required_documents
+          ? postForm.required_documents.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+          : [],
+        application_steps: postForm.application_steps
+          ? postForm.application_steps.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+          : [],
+        contact_email: postForm.contact_email.trim() || null,
+        banner_image_url: postForm.banner_image_url.trim() || null,
         tags: postForm.tags ? postForm.tags.split(",").map((t) => t.trim()).filter(Boolean) : [],
       } as any);
       if (error) throw error;
       toast.success("Opportunity posted successfully!");
       setShowPostDialog(false);
       setPostForm({
-        title: "", description: "", category: "event", organization: "",
-        location: "", is_remote: false, deadline: "", start_date: "", end_date: "",
-        external_url: "", has_in_app_form: false, eligibility: "", prize_amount: 0, tags: ""
+        title: "", description: "", category: "scholarship", organization: "",
+        location: "", country: "", is_remote: false, deadline: "", start_date: "", end_date: "",
+        external_url: "", has_in_app_form: false, eligibility: "", prize_amount: 0,
+        funding_type: "partial_funding", currency: "USD", study_level: "Undergraduate / MBBS",
+        benefits: "", required_documents: "", application_steps: "", contact_email: "",
+        banner_image_url: "", tags: ""
       });
       loadOpportunities();
     } catch (e: any) {
@@ -260,10 +262,10 @@ export default function CareerOpportunities() {
         if (!myApplications.some((a) => a.opportunity_id === match.id)) {
           setShowApplyDialog(true);
         } else {
-          setShowDetailDialog(true);
+          setShowDetailView(true);
         }
       } else {
-        setShowDetailDialog(true);
+        setShowDetailView(true);
       }
     } else {
       supabase
@@ -281,7 +283,7 @@ export default function CareerOpportunities() {
             if (actionFromUrl === "apply" && user && (opp.has_in_app_form || !opp.external_url)) {
               setShowApplyDialog(true);
             } else {
-              setShowDetailDialog(true);
+              setShowDetailView(true);
             }
           } else {
             setUnavailableLink(true);
@@ -342,7 +344,8 @@ export default function CareerOpportunities() {
 
   const openDetail = (opp: Opportunity) => {
     setSelectedOpportunity(opp);
-    setShowDetailDialog(true);
+    setShowDetailView(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
     supabase.rpc("increment_opportunity_views" as any, { opp_id: opp.id }).then(() => {}, console.error);
   };
 
@@ -547,6 +550,84 @@ export default function CareerOpportunities() {
       <div className="min-h-screen flex items-center justify-center bg-background">
         <div className="w-14 h-14 rounded-full border-4 border-primary border-t-transparent animate-spin" />
       </div>
+    );
+  }
+
+  if (showDetailView && selectedOpportunity) {
+    const catInfo = getCategoryInfo(selectedOpportunity.category);
+    const related = opportunities
+      .filter(
+        (o) =>
+          o.id !== selectedOpportunity.id &&
+          (o.category === selectedOpportunity.category || !isOpportunityExpired(o.deadline))
+      )
+      .slice(0, 4);
+
+    return (
+      <>
+        <OpportunityDetailView
+          opportunity={selectedOpportunity}
+          categoryLabel={catInfo.label}
+          categoryColorClass={catInfo.color}
+          relatedOpportunities={related}
+          isSaved={savedIds.includes(selectedOpportunity.id)}
+          hasApplied={hasApplied(selectedOpportunity.id)}
+          isExpired={isOpportunityExpired(selectedOpportunity.deadline)}
+          daysLeft={daysUntilDeadline(selectedOpportunity.deadline)}
+          onBack={() => {
+            setShowDetailView(false);
+            if (targetOpportunityId) navigate("/career-opportunities");
+          }}
+          onApply={() => openApply(selectedOpportunity)}
+          onToggleSave={() => toggleSaveOpportunity(selectedOpportunity.id)}
+          onShare={() => handleShareOpportunity(selectedOpportunity)}
+          onSelectRelated={(rel) => openDetail(rel)}
+          onSelectTag={(tag) => {
+            setSearchQuery(tag);
+            setShowDetailView(false);
+          }}
+          onOpenCoach={() => navigate("/ai-career-coach")}
+        />
+
+        {/* Preserve in-app Application modal when Apply is clicked from the Detail View */}
+        <Dialog open={showApplyDialog} onOpenChange={setShowApplyDialog}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Apply: {selectedOpportunity.title}</DialogTitle>
+              <DialogDescription>Fill out the application details below to submit.</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
+              {((selectedOpportunity.form_fields as any[]) || [
+                { name: "full_name", label: "Full Name", type: "text", required: true },
+                { name: "email", label: "Email Address", type: "email", required: true },
+                { name: "motivation", label: "Why are you interested?", type: "textarea", required: true },
+                { name: "experience", label: "Relevant Experience", type: "textarea", required: false },
+              ]).map((field: any) => (
+                <div key={field.name}>
+                  <Label>{field.label} {field.required && <span className="text-destructive">*</span>}</Label>
+                  {field.type === "textarea" ? (
+                    <Textarea
+                      value={applicationData[field.name] || ""}
+                      onChange={(e) => setApplicationData((prev) => ({ ...prev, [field.name]: e.target.value }))}
+                      className="mt-1"
+                    />
+                  ) : (
+                    <Input
+                      type={field.type || "text"}
+                      value={applicationData[field.name] || ""}
+                      onChange={(e) => setApplicationData((prev) => ({ ...prev, [field.name]: e.target.value }))}
+                      className="mt-1"
+                    />
+                  )}
+                </div>
+              ))}
+              <Button onClick={handleApply} disabled={isApplying} className="w-full gap-2">
+                {isApplying ? "Submitting..." : <><Send className="w-4 h-4" /> Submit Application</>}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </>
     );
   }
 
@@ -934,94 +1015,6 @@ export default function CareerOpportunities() {
         </Tabs>
       </main>
 
-      {/* Detail Dialog */}
-      <Dialog open={showDetailDialog} onOpenChange={setShowDetailDialog}>
-        <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto">
-          {selectedOpportunity && (
-            <>
-              <DialogHeader>
-                <div className="flex flex-wrap items-center gap-2 mb-2">
-                  <Badge variant="outline" className={`${getCategoryInfo(selectedOpportunity.category).color} border-0`}>
-                    {getCategoryInfo(selectedOpportunity.category).label}
-                  </Badge>
-                  {selectedOpportunity.is_remote && <Badge variant="secondary">Remote</Badge>}
-                  {selectedOpportunity.prize_amount > 0 && (
-                    <Badge className="bg-emerald-500/15 text-emerald-600 border-0">
-                      ${Number(selectedOpportunity.prize_amount).toLocaleString()} Award
-                    </Badge>
-                  )}
-                </div>
-                <DialogTitle className="text-xl leading-snug">{selectedOpportunity.title}</DialogTitle>
-                {selectedOpportunity.organization && (
-                  <DialogDescription className="flex items-center gap-1.5 text-sm">
-                    <Building className="w-4 h-4" /> {selectedOpportunity.organization}
-                  </DialogDescription>
-                )}
-              </DialogHeader>
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-muted/40 border border-border/60 text-xs">
-                  {selectedOpportunity.location && (
-                    <div className="flex items-center gap-2"><MapPin className="w-4 h-4 text-primary shrink-0" /> {selectedOpportunity.location}</div>
-                  )}
-                  {selectedOpportunity.deadline && (
-                    <div className="flex items-center gap-2"><Clock className="w-4 h-4 text-primary shrink-0" /> Deadline: {formatDate(selectedOpportunity.deadline)}</div>
-                  )}
-                  {selectedOpportunity.start_date && (
-                    <div className="flex items-center gap-2"><Calendar className="w-4 h-4 text-primary shrink-0" /> Starts: {formatDate(selectedOpportunity.start_date)}</div>
-                  )}
-                  <div className="flex items-center gap-2"><Users className="w-4 h-4 text-primary shrink-0" /> {selectedOpportunity.applications_count} applicants · {selectedOpportunity.views_count} views</div>
-                </div>
-
-                {selectedOpportunity.description && (
-                  <div>
-                    <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1">Overview</p>
-                    <p className="text-sm text-foreground/90 whitespace-pre-line leading-relaxed">{selectedOpportunity.description}</p>
-                  </div>
-                )}
-
-                {selectedOpportunity.eligibility && (
-                  <div className="p-3.5 rounded-xl border border-border/60 bg-muted/20">
-                    <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1">Eligibility Criteria</p>
-                    <p className="text-sm text-foreground">{selectedOpportunity.eligibility}</p>
-                  </div>
-                )}
-
-                {selectedOpportunity.tags?.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {selectedOpportunity.tags.map((tag) => (
-                      <Badge key={tag} variant="outline" className="text-xs">#{tag}</Badge>
-                    ))}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap gap-2 pt-2 border-t border-border/60">
-                  {hasApplied(selectedOpportunity.id) ? (
-                    <Button disabled className="flex-1">Already Applied ✓</Button>
-                  ) : isOpportunityExpired(selectedOpportunity.deadline) ? (
-                    <Button disabled variant="secondary" className="flex-1">Opportunity Closed</Button>
-                  ) : (
-                    <Button className="flex-1 gap-2" onClick={() => { setShowDetailDialog(false); openApply(selectedOpportunity); }}>
-                      <Send className="w-4 h-4" /> Apply Now
-                    </Button>
-                  )}
-                  <Button variant="outline" onClick={() => toggleSaveOpportunity(selectedOpportunity.id)}>
-                    {savedIds.includes(selectedOpportunity.id) ? <BookmarkCheck className="w-4 h-4 text-primary" /> : <Bookmark className="w-4 h-4" />}
-                  </Button>
-                  <Button variant="outline" onClick={() => handleShareOpportunity(selectedOpportunity)} className="gap-1.5">
-                    <Share2 className="w-4 h-4" /> Share
-                  </Button>
-                  {selectedOpportunity.external_url && (
-                    <Button variant="outline" onClick={() => window.open(selectedOpportunity.external_url!, "_blank")} title="Open external website">
-                      <ExternalLink className="w-4 h-4" />
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
-
       {/* Apply Dialog */}
       <Dialog open={showApplyDialog} onOpenChange={setShowApplyDialog}>
         <DialogContent className="max-w-md">
@@ -1063,15 +1056,15 @@ export default function CareerOpportunities() {
 
       {/* Post Dialog */}
       <Dialog open={showPostDialog} onOpenChange={setShowPostDialog}>
-        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Post a STEM Opportunity</DialogTitle>
-            <DialogDescription>Share verified scholarships, hackathons, internships, or grants with students.</DialogDescription>
+            <DialogTitle>Post a Scholarship or STEM Opportunity</DialogTitle>
+            <DialogDescription>Publish detailed scholarship, fellowship, internship, grant, or competition listings for students.</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
-            <div><Label>Title *</Label><Input value={postForm.title} onChange={(e) => setPostForm((f) => ({ ...f, title: e.target.value }))} className="mt-1" placeholder="e.g. Google STEM Scholarship 2026" /></div>
-            <div><Label>Description</Label><Textarea value={postForm.description} onChange={(e) => setPostForm((f) => ({ ...f, description: e.target.value }))} className="mt-1" rows={3} /></div>
-            <div className="grid grid-cols-2 gap-3">
+            <div><Label>Title *</Label><Input value={postForm.title} onChange={(e) => setPostForm((f) => ({ ...f, title: e.target.value }))} className="mt-1" placeholder="e.g. Chevening / Wellcome Medical Research Scholarship 2027" /></div>
+            <div><Label>Overview &amp; Description</Label><Textarea value={postForm.description} onChange={(e) => setPostForm((f) => ({ ...f, description: e.target.value }))} className="mt-1" rows={4} placeholder="Full description of the scholarship, programme aims, and host institution..." /></div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <Label>Category *</Label>
                 <Select value={postForm.category} onValueChange={(v) => setPostForm((f) => ({ ...f, category: v }))}>
@@ -1079,24 +1072,69 @@ export default function CareerOpportunities() {
                   <SelectContent>{CATEGORIES.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
-              <div><Label>Organization</Label><Input value={postForm.organization} onChange={(e) => setPostForm((f) => ({ ...f, organization: e.target.value }))} className="mt-1" /></div>
+              <div>
+                <Label>Funding Type</Label>
+                <Select value={postForm.funding_type} onValueChange={(v) => setPostForm((f) => ({ ...f, funding_type: v }))}>
+                  <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="full_funding">Full Funding / Tuition + Stipend</SelectItem>
+                    <SelectItem value="partial_funding">Partial Funding / Grant</SelectItem>
+                    <SelectItem value="paid_internship">Paid Stipend / Salary</SelectItem>
+                    <SelectItem value="cash_prize">Cash Prize / Seed Award</SelectItem>
+                    <SelectItem value="unpaid_merit">Merit Recognition / Access</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Target Study Level</Label>
+                <Input value={postForm.study_level} onChange={(e) => setPostForm((f) => ({ ...f, study_level: e.target.value }))} className="mt-1" placeholder="e.g. Undergraduate / MBBS / MSc" />
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div><Label>Location</Label><Input value={postForm.location} onChange={(e) => setPostForm((f) => ({ ...f, location: e.target.value }))} className="mt-1" placeholder="City, Country" /></div>
-              <div className="flex items-center gap-2 pt-6"><Switch checked={postForm.is_remote} onCheckedChange={(v) => setPostForm((f) => ({ ...f, is_remote: v }))} /><Label>Remote</Label></div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div><Label>Organization / Host</Label><Input value={postForm.organization} onChange={(e) => setPostForm((f) => ({ ...f, organization: e.target.value }))} className="mt-1" placeholder="e.g. University of Oxford" /></div>
+              <div><Label>Country</Label><Input value={postForm.country} onChange={(e) => setPostForm((f) => ({ ...f, country: e.target.value }))} className="mt-1" placeholder="e.g. United Kingdom" /></div>
+              <div><Label>City / Campus</Label><Input value={postForm.location} onChange={(e) => setPostForm((f) => ({ ...f, location: e.target.value }))} className="mt-1" placeholder="City or Campus" /></div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div><Label>Deadline</Label><Input type="date" value={postForm.deadline} onChange={(e) => setPostForm((f) => ({ ...f, deadline: e.target.value }))} className="mt-1" /></div>
-              <div><Label>Prize / Grant ($)</Label><Input type="number" value={postForm.prize_amount || ""} onChange={(e) => setPostForm((f) => ({ ...f, prize_amount: Number(e.target.value) }))} className="mt-1" /></div>
+              <div><Label>Start Date</Label><Input type="date" value={postForm.start_date} onChange={(e) => setPostForm((f) => ({ ...f, start_date: e.target.value }))} className="mt-1" /></div>
+              <div>
+                <Label>Currency</Label>
+                <Select value={postForm.currency} onValueChange={(v) => setPostForm((f) => ({ ...f, currency: v }))}>
+                  <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="USD">USD ($)</SelectItem>
+                    <SelectItem value="GBP">GBP (£)</SelectItem>
+                    <SelectItem value="EUR">EUR (€)</SelectItem>
+                    <SelectItem value="NGN">NGN (₦)</SelectItem>
+                    <SelectItem value="CAD">CAD (CA$)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label>Award Value</Label><Input type="number" value={postForm.prize_amount || ""} onChange={(e) => setPostForm((f) => ({ ...f, prize_amount: Number(e.target.value) }))} className="mt-1" placeholder="e.g. 15000" /></div>
             </div>
-            <div><Label>Eligibility</Label><Input value={postForm.eligibility} onChange={(e) => setPostForm((f) => ({ ...f, eligibility: e.target.value }))} className="mt-1" placeholder="e.g. African STEM students aged 16-25" /></div>
-            <div><Label>Tags (comma-separated)</Label><Input value={postForm.tags} onChange={(e) => setPostForm((f) => ({ ...f, tags: e.target.value }))} className="mt-1" placeholder="STEM, AI, Africa" /></div>
-            <div className="grid grid-cols-2 gap-3">
-              <div><Label>External URL</Label><Input value={postForm.external_url} onChange={(e) => setPostForm((f) => ({ ...f, external_url: e.target.value }))} className="mt-1" placeholder="https://..." /></div>
-              <div className="flex items-center gap-2 pt-6"><Switch checked={postForm.has_in_app_form} onCheckedChange={(v) => setPostForm((f) => ({ ...f, has_in_app_form: v }))} /><Label>In-app form</Label></div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><Label>Eligibility Criteria</Label><Textarea value={postForm.eligibility} onChange={(e) => setPostForm((f) => ({ ...f, eligibility: e.target.value }))} className="mt-1" rows={2} placeholder="Who is eligible to apply..." /></div>
+              <div><Label>Benefits Covered (one per line)</Label><Textarea value={postForm.benefits} onChange={(e) => setPostForm((f) => ({ ...f, benefits: e.target.value }))} className="mt-1" rows={2} placeholder={"Full tuition waiver\nMonthly living stipend\nReturn airfare"} /></div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><Label>Required Documents (one per line)</Label><Textarea value={postForm.required_documents} onChange={(e) => setPostForm((f) => ({ ...f, required_documents: e.target.value }))} className="mt-1" rows={2} placeholder={"Academic transcript\nStatement of purpose\n2 Recommendation letters"} /></div>
+              <div><Label>Application Steps (one per line)</Label><Textarea value={postForm.application_steps} onChange={(e) => setPostForm((f) => ({ ...f, application_steps: e.target.value }))} className="mt-1" rows={2} placeholder={"Create portal account\nUpload academic documents\nComplete shortlisting interview"} /></div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><Label>External Portal URL</Label><Input value={postForm.external_url} onChange={(e) => setPostForm((f) => ({ ...f, external_url: e.target.value }))} className="mt-1" placeholder="https://..." /></div>
+              <div><Label>Contact Email (Optional)</Label><Input type="email" value={postForm.contact_email} onChange={(e) => setPostForm((f) => ({ ...f, contact_email: e.target.value }))} className="mt-1" placeholder="scholarships@institution.edu" /></div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><Label>Banner Image URL (Optional)</Label><Input value={postForm.banner_image_url} onChange={(e) => setPostForm((f) => ({ ...f, banner_image_url: e.target.value }))} className="mt-1" placeholder="https://..." /></div>
+              <div><Label>Tags (comma-separated)</Label><Input value={postForm.tags} onChange={(e) => setPostForm((f) => ({ ...f, tags: e.target.value }))} className="mt-1" placeholder="Medicine, Scholarship, STEM, Africa" /></div>
+            </div>
+            <div className="flex flex-wrap items-center gap-6">
+              <div className="flex items-center gap-2"><Switch checked={postForm.is_remote} onCheckedChange={(v) => setPostForm((f) => ({ ...f, is_remote: v }))} /><Label>Remote / International</Label></div>
+              <div className="flex items-center gap-2"><Switch checked={postForm.has_in_app_form} onCheckedChange={(v) => setPostForm((f) => ({ ...f, has_in_app_form: v }))} /><Label>Enable In-App Application Form</Label></div>
             </div>
             <Button onClick={handlePostOpportunity} disabled={isPosting} className="w-full">
-              {isPosting ? "Posting..." : "Post Opportunity"}
+              {isPosting ? "Publishing Opportunity..." : "Publish Opportunity"}
             </Button>
           </div>
         </DialogContent>

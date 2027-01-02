@@ -419,3 +419,96 @@ export async function processAndIndexChatFile(params: {
     imageDataUrl,
   };
 }
+
+/**
+ * Extracts readable, page-labeled text from an uploaded PDF/DOCX/PPTX/XLSX/TXT file
+ * on the client for grounded AI quiz generation (including OCR fallback for scanned PDFs).
+ */
+export async function extractDocumentTextForAI(file: File): Promise<{
+  text: string;
+  pageCount: number;
+  isScanned: boolean;
+}> {
+  const validation = validateChatFile(file);
+  if (!validation.valid) {
+    throw new Error(validation.error || "Unsupported file");
+  }
+
+  const ext = getFileExtension(file.name);
+  const buffer = await file.arrayBuffer();
+  let pages: ExtractedPagePayload[] = [];
+  let isScanned = false;
+
+  if (ext === "pdf" || file.type === "application/pdf") {
+    try {
+      const pdfRes = await extractPdfPages(buffer);
+      pages = pdfRes.pages;
+      isScanned = pdfRes.isScanned;
+    } catch (err: any) {
+      throw new Error(
+        `Could not read PDF "${file.name}". It may be password-protected or corrupted (${err?.message || "invalid PDF"}).`
+      );
+    }
+
+    // If scanned PDF with almost no selectable text, transcribe rendered page images via ai-helper OCR
+    const rawCombinedLen = pages.reduce((acc, p) => acc + (p.text?.length || 0), 0);
+    if (rawCombinedLen < 120) {
+      const pagesWithImages = pages.filter((p) => p.imageBase64).slice(0, 6);
+      if (pagesWithImages.length > 0) {
+        const ocrTexts = await Promise.all(
+          pagesWithImages.map(async (p) => {
+            try {
+              const { data, error } = await supabase.functions.invoke("ai-helper", {
+                body: {
+                  type: "homework",
+                  imageBase64: p.imageBase64,
+                  prompt: `Transcribe all text, headings, equations, and key diagrams visible on Page ${p.pageNumber} verbatim. Only report what is visibly present.`,
+                },
+              });
+              if (!error && data?.response) {
+                return { pageNumber: p.pageNumber, text: String(data.response) };
+              }
+            } catch {
+              // ignore individual OCR failure
+            }
+            return { pageNumber: p.pageNumber, text: p.text };
+          })
+        );
+        for (const ocr of ocrTexts) {
+          const target = pages.find((p) => p.pageNumber === ocr.pageNumber);
+          if (target && ocr.text.trim()) {
+            target.text = ocr.text.trim();
+          }
+        }
+      }
+    }
+  } else if (ext === "docx" || file.type.includes("wordprocessingml")) {
+    pages = await extractDocxPages(buffer);
+  } else if (ext === "pptx" || file.type.includes("presentationml")) {
+    pages = await extractPptxSlides(buffer);
+  } else if (["xlsx", "xls", "csv"].includes(ext) || file.type.includes("spreadsheetml")) {
+    pages = await extractSpreadsheetPages(buffer);
+  } else {
+    const rawText = new TextDecoder("utf-8", { fatal: false }).decode(buffer);
+    const cleaned = ext === "rtf" ? stripRtfToText(rawText) : rawText.trim();
+    pages = [{ pageNumber: 1, sectionHeading: file.name, text: cleaned }];
+  }
+
+  const labeledText = pages
+    .filter((p) => p.text && p.text.trim().length > 0)
+    .map((p) => `--- Page ${p.pageNumber}${p.sectionHeading ? ` (${p.sectionHeading})` : ""} ---\n${p.text.trim()}`)
+    .join("\n\n");
+
+  if (labeledText.trim().length < 30) {
+    throw new Error(
+      `No readable text could be extracted from "${file.name}". If this is a scanned or password-protected PDF, please unlock it or use a clearer document.`
+    );
+  }
+
+  return {
+    text: labeledText,
+    pageCount: pages.length,
+    isScanned,
+  };
+}
+

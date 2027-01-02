@@ -8,11 +8,17 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { 
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   GraduationCap, BookOpen, Clock, Target, Bookmark, History, 
   Sparkles, CheckCircle2, ArrowRight, ShieldCheck, Filter, 
   RotateCcw, Award, ChevronRight, Layers, Flame, FileText, Search,
-  Library, BookCheck, Upload, Check, ExternalLink, Star
+  Library, BookCheck, Upload, Check, ExternalLink, Star, MessageSquare, MessageCircle, FolderOpen
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -26,7 +32,19 @@ import {
 } from "@/lib/pastQuestionsService";
 import { ExamType, Institution, ExamDepartment, PastQuestionSession, PastQuestionBookmark } from "@/types/pastQuestions";
 import { MatchingTutorsPanel } from "@/components/tutors/MatchingTutorsPanel";
+import { PastQuestionDiscussion } from "@/components/pastQuestions/PastQuestionDiscussion";
+import { QuestionCommunityBrowser } from "@/components/pastQuestions/QuestionCommunityBrowser";
+import { RecentReadsSection } from "@/components/dashboard/RecentReadsSection";
 import SUBJECTED from "./Subjects";
+import {
+  getSubjectsForExamCode,
+  getTopicsForSubject,
+  isCollectionInSecondaryLibrary,
+  isSecondaryExamCode,
+  isSteeplechaseEligibleSubject,
+  isSubjectValidForCategory,
+  resolveSteeplechaseSubjectParam,
+} from "@/lib/academicTaxonomy";
 
 const CURATED_LIBRARY_STACKS = [
   {
@@ -91,6 +109,7 @@ export default function PastQuestionsHub() {
   const [departments, setDepartments] = useState<ExamDepartment[]>([]);
   const [availableSubjects, setAvailableSubjects] = useState<string[]>([]);
   const [availableTopics, setAvailableTopics] = useState<string[]>([]);
+  const [dbTopics, setDbTopics] = useState<string[]>([]);
 
   // Filter selections
   const [selectedExamType, setSelectedExamType] = useState<string>("");
@@ -111,6 +130,11 @@ export default function PastQuestionsHub() {
   const [matchingCount, setMatchingCount] = useState<number | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [discussionQuestion, setDiscussionQuestion] = useState<{
+    id: string;
+    label: string;
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -143,20 +167,26 @@ export default function PastQuestionsHub() {
       if (examTypesData.length > 0) {
         const defaultExam = examTypesData[0].id;
         setSelectedExamType(defaultExam);
+        setAvailableSubjects(getSubjectsForExamCode(examTypesData[0].code));
+      } else {
+        setAvailableSubjects(getSubjectsForExamCode("WAEC"));
       }
 
-      // Populate default subjects from the rich Subjects taxonomy
-      const subjectsList = SUBJECTED.map((s) => s.value).sort();
-      setAvailableSubjects(subjectsList);
-
-      // Load verified community contributions for the online library
+      // Load verified community contributions scoped to Secondary / National library
       try {
         const { data: contribData } = await (supabase as any)
           .from("user_submitted_collections")
-          .select("id, title, institution_name, course_title, course_code, academic_session, compiler_name, status, created_at, has_answers, has_marking_scheme, cover_image_url")
+          .select("id, title, institution_name, course_title, course_code, academic_session, compiler_name, status, created_at, has_answers, has_marking_scheme, cover_image_url, library_category")
           .order("created_at", { ascending: false })
-          .limit(20);
-        setVerifiedContributions(contribData || []);
+          .limit(40);
+        const secondaryContribs = (contribData || []).filter((item: any) =>
+          isCollectionInSecondaryLibrary({
+            library_category: item.library_category,
+            subject: item.course_title,
+            course_code: item.course_code,
+          })
+        );
+        setVerifiedContributions(secondaryContribs);
       } catch (err) {
         console.warn("Could not load community contributions:", err);
       }
@@ -168,20 +198,32 @@ export default function PastQuestionsHub() {
     }
   };
 
-  // Update topics when subject changes
+  // Update topics whenever selectedSubject, selectedExamType, or DB topics change
   useEffect(() => {
-    if (selectedSubject && selectedSubject !== "all") {
-      const subjectObj = SUBJECTED.find((s) => s.value === selectedSubject);
-      if (subjectObj && subjectObj.topics) {
-        setAvailableTopics(subjectObj.topics);
+    let active = true;
+    const syncTopics = async () => {
+      const meta = await getPastQuestionsMeta(selectedExamType || undefined).catch(() => ({
+        subjects: [],
+        topics: [],
+        years: [],
+        levels: [],
+      }));
+      if (!active) return;
+      setDbTopics(meta.topics || []);
+
+      if (selectedSubject && selectedSubject !== "all") {
+        setAvailableTopics(getTopicsForSubject(selectedSubject, SUBJECTED, meta.topics || []));
       } else {
-        setAvailableTopics([]);
+        setAvailableTopics(meta.topics || []);
       }
-    } else {
-      setAvailableTopics([]);
-    }
+    };
+
+    void syncTopics();
     setSelectedTopic("all");
-  }, [selectedSubject]);
+    return () => {
+      active = false;
+    };
+  }, [selectedSubject, selectedExamType]);
 
   // Update departments when institution changes
   useEffect(() => {
@@ -227,6 +269,26 @@ export default function PastQuestionsHub() {
   ]);
 
   const activeExamTypeObj = examTypes.find((e) => e.id === selectedExamType);
+
+  // Dynamically update available subjects whenever selected examination category changes
+  useEffect(() => {
+    if (!activeExamTypeObj) return;
+    const scopedSubjects = getSubjectsForExamCode(activeExamTypeObj.code);
+    setAvailableSubjects(scopedSubjects);
+    if (
+      selectedSubject !== "all" &&
+      !isSubjectValidForCategory(selectedSubject, activeExamTypeObj.code)
+    ) {
+      setSelectedSubject("all");
+      setSelectedTopic("all");
+    }
+  }, [activeExamTypeObj?.code]);
+
+  const showSteeplechaseButton =
+    Boolean(activeExamTypeObj) &&
+    !isSecondaryExamCode(activeExamTypeObj?.code) &&
+    selectedSubject !== "all" &&
+    isSteeplechaseEligibleSubject(selectedSubject, activeExamTypeObj?.code);
 
   const handleStartSession = () => {
     if (!selectedExamType) {
@@ -323,6 +385,14 @@ export default function PastQuestionsHub() {
                   <Badge className="bg-accent/20 text-accent border-0 text-[10px]">Verified Badge</Badge>
                 </Button>
                 <Button
+                  onClick={() => navigate("/my-collections")}
+                  variant="outline"
+                  className="border-border/60 text-foreground hover:bg-secondary text-xs sm:text-sm gap-1.5"
+                >
+                  <FolderOpen className="w-4 h-4 text-primary" />
+                  <span>My Collections</span>
+                </Button>
+                <Button
                   onClick={() => navigate("/past-questions/my-submissions")}
                   variant="ghost"
                   className="text-muted-foreground hover:text-foreground text-xs sm:text-sm gap-1.5"
@@ -333,6 +403,10 @@ export default function PastQuestionsHub() {
               </div>
             </div>
           </div>
+
+          {user?.id && (
+            <RecentReadsSection userId={user.id} isPremium={Boolean(profile?.is_premium)} limit={3} />
+          )}
 
           {/* Library Search Bar */}
           <div className="relative">
@@ -359,6 +433,10 @@ export default function PastQuestionsHub() {
               <TabsTrigger value="practice" className="gap-1.5 flex-1 min-w-[120px] px-2.5 py-2 text-xs sm:text-sm">
                 <Target className="w-3.5 h-3.5 text-primary shrink-0" />
                 <span className="whitespace-nowrap">Exam Sessions</span>
+              </TabsTrigger>
+              <TabsTrigger value="community" className="gap-1.5 flex-1 min-w-[140px] px-2.5 py-2 text-xs sm:text-sm">
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="whitespace-nowrap">Question Chat &amp; Forum</span>
               </TabsTrigger>
               <TabsTrigger value="stacks" className="gap-1.5 flex-1 min-w-[120px] px-2.5 py-2 text-xs sm:text-sm">
                 <Library className="w-3.5 h-3.5 text-accent shrink-0" />
@@ -496,15 +574,12 @@ export default function PastQuestionsHub() {
                     <Select
                       value={selectedTopic}
                       onValueChange={setSelectedTopic}
-                      disabled={selectedSubject === "all" || availableTopics.length === 0}
                     >
                       <SelectTrigger className="bg-secondary/40 border-border/60">
                         <SelectValue
                           placeholder={
-                            selectedSubject === "all"
-                              ? "Select a subject first"
-                              : availableTopics.length === 0
-                              ? "No specific topics"
+                            selectedSubject === "all" && availableTopics.length === 0
+                              ? "Select Subject or All Topics"
                               : "All Topics"
                           }
                         />
@@ -674,18 +749,20 @@ export default function PastQuestionsHub() {
                     </div>
                   </div>
                   <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-                    <Button
-                      variant="outline"
-                      onClick={() => {
-                        const params = new URLSearchParams();
-                        if (selectedSubject !== "all") params.set("subject", selectedSubject);
-                        if (selectedTopic !== "all") params.set("topic", selectedTopic);
-                        navigate(`/clinical-lab/steeplechase?${params.toString()}`);
-                      }}
-                      className="w-full sm:w-auto border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 text-xs font-semibold gap-1.5"
-                    >
-                      Practise in Steeplechase
-                    </Button>
+                    {showSteeplechaseButton && (
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          const params = new URLSearchParams();
+                          params.set("subject", resolveSteeplechaseSubjectParam(selectedSubject));
+                          if (selectedTopic !== "all") params.set("topic", selectedTopic);
+                          navigate(`/clinical-lab/steeplechase?${params.toString()}`);
+                        }}
+                        className="w-full sm:w-auto border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 text-xs font-semibold gap-1.5"
+                      >
+                        Practise in Steeplechase
+                      </Button>
+                    )}
                     <Button
                       onClick={handleStartSession}
                       className="w-full sm:w-auto bg-primary hover:bg-primary/90 text-primary-foreground font-semibold gap-2 shadow-lg glow-primary px-6"
@@ -708,6 +785,16 @@ export default function PastQuestionsHub() {
                   }
                 />
               </div>
+            </TabsContent>
+
+            {/* DIRECT QUESTION COMMUNITY & REAL-TIME CHAT ROOMS (No quiz/PDF required first) */}
+            <TabsContent value="community" className="space-y-6">
+              <QuestionCommunityBrowser
+                examTypeId={selectedExamType || undefined}
+                initialSubject={selectedSubject !== "all" ? selectedSubject : "all"}
+                subjectOptions={availableSubjects}
+                heading={`${activeExamTypeObj?.name || "Library"} Question Discussions & Live Chat Rooms`}
+              />
             </TabsContent>
 
             {/* TAB 2: CURATED LIBRARY STACKS */}
@@ -980,24 +1067,42 @@ export default function PastQuestionsHub() {
                       <p className="text-sm text-foreground line-clamp-3">
                         {b.past_questions?.question_text}
                       </p>
-                      <div className="pt-2 border-t border-border/40 flex items-center justify-between">
+                      <div className="pt-2 border-t border-border/40 flex items-center justify-between gap-2">
                         <span className="text-[11px] text-muted-foreground">
                           {b.past_questions?.exam_types?.name}
                         </span>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 text-xs text-primary gap-1"
-                          onClick={() => {
-                            if (b.past_questions?.exam_type_id) {
-                              navigate(
-                                `/past-questions/practice?examTypeId=${b.past_questions.exam_type_id}&subject=${b.past_questions.subject}`
-                              );
-                            }
-                          }}
-                        >
-                          Revise Subject <ChevronRight className="w-3.5 h-3.5" />
-                        </Button>
+                        <div className="flex items-center gap-1">
+                          {b.past_questions?.id && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs gap-1"
+                              onClick={() =>
+                                setDiscussionQuestion({
+                                  id: b.past_questions!.id,
+                                  label: `${b.past_questions!.subject} (${b.past_questions!.year || ""})`,
+                                  text: b.past_questions!.question_text,
+                                })
+                              }
+                            >
+                              <MessageSquare className="w-3 h-3" /> Discuss
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 text-xs text-primary gap-1"
+                            onClick={() => {
+                              if (b.past_questions?.exam_type_id) {
+                                navigate(
+                                  `/past-questions/practice?examTypeId=${b.past_questions.exam_type_id}&subject=${b.past_questions.subject}`
+                                );
+                              }
+                            }}
+                          >
+                            Revise Subject <ChevronRight className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
                       </div>
                     </Card>
                   ))}
@@ -1062,6 +1167,25 @@ export default function PastQuestionsHub() {
           </Tabs>
         </div>
       </main>
+
+      <Dialog open={Boolean(discussionQuestion)} onOpenChange={(o) => !o && setDiscussionQuestion(null)}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="text-base">{discussionQuestion?.label || "Question Discussion"}</DialogTitle>
+          </DialogHeader>
+          {discussionQuestion && (
+            <div className="space-y-4">
+              <p className="text-sm text-foreground bg-secondary/40 p-3 rounded-lg border border-border/50">
+                {discussionQuestion.text}
+              </p>
+              <PastQuestionDiscussion
+                questionId={discussionQuestion.id}
+                questionLabel={discussionQuestion.label}
+              />
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

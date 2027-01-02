@@ -20,6 +20,7 @@ import { fetchTutors, checkUserTutorStatus, submitTutorApplication, verifyTutorB
 import { TutorProfile } from "@/types/tutorMarketplace";
 import { StudentOpenRequestsSection } from "@/components/tutors/StudentOpenRequestsSection";
 import { TutorOpenBoardSection } from "@/components/tutors/TutorOpenBoardSection";
+import { TutorAvatar } from "@/components/tutors/TutorAvatar";
 import SUBJECTED from "./Subjects";
 
 export default function TutorMarketplace() {
@@ -57,6 +58,8 @@ export default function TutorMarketplace() {
   const [appOffersFree, setAppOffersFree] = useState(true);
   const [appDegree, setAppDegree] = useState("");
   const [appInstitution, setAppInstitution] = useState("");
+  const [appAvatarFile, setAppAvatarFile] = useState<File | null>(null);
+  const [appAvatarPreview, setAppAvatarPreview] = useState<string | null>(null);
   const [isSubmittingApp, setIsSubmittingApp] = useState(false);
 
   useEffect(() => {
@@ -122,6 +125,22 @@ export default function TutorMarketplace() {
 
     setIsSubmittingApp(true);
     try {
+      // Upload professional headshot to avatars bucket if provided during registration
+      if (appAvatarFile && user?.id) {
+        const ext = appAvatarFile.name.split(".").pop()?.toLowerCase() || "jpg";
+        const filePath = `${user.id}/tutor-headshot-${Date.now()}.${ext}`;
+        const { error: upErr } = await supabase.storage
+          .from("avatars")
+          .upload(filePath, appAvatarFile, { contentType: appAvatarFile.type, upsert: true });
+        if (!upErr) {
+          const { data: urlData } = supabase.storage.from("avatars").getPublicUrl(filePath);
+          await supabase
+            .from("profiles")
+            .update({ avatar_url: urlData.publicUrl })
+            .eq("id", user.id);
+        }
+      }
+
       const qualifications = appDegree.trim()
         ? [
             {
@@ -412,28 +431,33 @@ export default function TutorMarketplace() {
                   >
                     <div className="space-y-3">
                       {/* Tutor Header Info */}
-                      <div className="flex items-start gap-3.5">
-                        <div className="w-12 h-12 rounded-xl bg-primary/20 border border-primary/30 flex items-center justify-center font-bold text-base text-primary shrink-0 glow-primary">
-                          {tutor.profiles?.name?.charAt(0) || "T"}
-                        </div>
-                        <div className="flex-1 min-w-0">
+                      <div className="flex items-start gap-4">
+                        <TutorAvatar
+                          name={tutor.profiles?.name}
+                          avatarUrl={tutor.profiles?.avatar_url}
+                          size="lg"
+                          verified={tutor.verification_status === "verified"}
+                        />
+                        <div className="flex-1 min-w-0 pt-0.5">
                           <div className="flex items-center gap-1.5">
-                            <h3 className="font-bold text-sm text-foreground truncate">
+                            <h3 className="font-bold text-base text-foreground truncate">
                               {tutor.profiles?.name || "Verified Tutor"}
                             </h3>
-                            <ShieldCheck className="w-4 h-4 text-primary shrink-0" title="Verified Educator" />
                           </div>
-                          <p className="text-[11px] text-muted-foreground line-clamp-1 mt-0.5">
+                          <p className="text-xs text-muted-foreground line-clamp-1 mt-0.5">
                             {tutor.experience_years} years teaching experience
                           </p>
-                        </div>
-
-                        {/* Rating */}
-                        <div className="flex items-center gap-1 bg-accent/10 px-2 py-1 rounded-md border border-accent/20 shrink-0">
-                          <Star className="w-3.5 h-3.5 text-accent fill-accent" />
-                          <span className="text-xs font-bold text-accent">
-                            {tutor.rating_average > 0 ? tutor.rating_average : "5.0"}
-                          </span>
+                          <div className="flex items-center gap-1.5 mt-1.5">
+                            <div className="flex items-center gap-1 bg-accent/10 px-2 py-0.5 rounded-md border border-accent/20">
+                              <Star className="w-3 h-3 text-accent fill-accent" />
+                              <span className="text-[11px] font-bold text-accent">
+                                {tutor.rating_average > 0 ? tutor.rating_average : "5.0"}
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-muted-foreground">
+                              {tutor.total_sessions_completed || 0} sessions
+                            </span>
+                          </div>
                         </div>
                       </div>
 
@@ -507,6 +531,46 @@ export default function TutorMarketplace() {
           </DialogHeader>
 
           <div className="space-y-4 py-2">
+            {/* Professional Headshot Upload */}
+            <div className="p-3.5 rounded-xl bg-secondary/40 border border-border/60 flex flex-col sm:flex-row items-center gap-4">
+              <TutorAvatar
+                name={profile?.name || "Tutor Applicant"}
+                avatarUrl={appAvatarPreview || profile?.avatar_url}
+                size="lg"
+              />
+              <div className="flex-1 text-center sm:text-left space-y-1.5">
+                <p className="text-xs font-bold text-foreground">
+                  Professional Headshot (Recommended)
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  Students identify and trust tutors faster when you display a clear portrait photo. You can also upload or update this later from your Tutor Dashboard.
+                </p>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer px-3 py-1.5 rounded-lg bg-primary/15 hover:bg-primary/25 text-primary text-xs font-semibold transition-colors">
+                  <span>{appAvatarPreview || profile?.avatar_url ? "Change Headshot Photo" : "Upload Headshot Photo"}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      if (!["image/jpeg", "image/png", "image/webp"].includes(f.type)) {
+                        toast.error("Please select a JPG, PNG, or WebP photo.");
+                        return;
+                      }
+                      if (f.size > 5 * 1024 * 1024) {
+                        toast.error("Headshot must be under 5 MB.");
+                        return;
+                      }
+                      if (appAvatarPreview) URL.revokeObjectURL(appAvatarPreview);
+                      setAppAvatarFile(f);
+                      setAppAvatarPreview(URL.createObjectURL(f));
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
             <div>
               <label className="text-xs font-semibold text-muted-foreground block mb-1">
                 Professional Headline *

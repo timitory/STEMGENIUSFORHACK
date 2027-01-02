@@ -179,6 +179,10 @@ export function AdminRoles({ profiles, onRefresh, onLogActivity }: AdminRolesPro
               <SelectContent>
                 <SelectItem value="admin">Admin</SelectItem>
                 <SelectItem value="moderator">Moderator</SelectItem>
+                <SelectItem value="tutor">Tutor</SelectItem>
+                <SelectItem value="publisher">Publisher</SelectItem>
+                <SelectItem value="seller">Seller</SelectItem>
+                <SelectItem value="user">User</SelectItem>
               </SelectContent>
             </Select>
           </div>

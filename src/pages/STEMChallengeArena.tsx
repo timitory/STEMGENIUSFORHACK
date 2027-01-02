@@ -28,6 +28,7 @@ import { requestQueue, rateLimiter, fileSizeValidator, requestDeduplicator } fro
 import SUBJECTED from "./Subjects";
 import { QuizCalculator } from "@/components/quiz/QuizCalculator";
 import { QuizCreatorAnalytics } from "@/components/quiz/QuizCreatorAnalytics";
+import { extractDocumentTextForAI } from "@/lib/documentProcessor";
 import {
   formatHMS,
   computeRemainingSecondsFromDeadline,
@@ -44,6 +45,10 @@ interface Question {
   correctAnswer: number;
   explanation?: string;
   points: number;
+  questionFormat?: "mcq" | "theory";
+  modelAnswer?: string;
+  markingGuide?: string[];
+  sourceReference?: string;
 }
 
 interface QuizAttempt {
@@ -152,6 +157,8 @@ export default function STEMChallengeArena() {
   const [quizFile, setQuizFile] = useState<File | null>(null);
   const [quizDocText, setQuizDocText] = useState("");
   const [documentSource, setDocumentSource] = useState<"upload" | "paste">("upload");
+  const [documentQuestionFormat, setDocumentQuestionFormat] = useState<"mcq" | "theory" | "mixed">("mcq");
+  const [theoryAnswers, setTheoryAnswers] = useState<Record<number, string>>({});
 
   // Custom quiz time settings - AI Quiz
   const [aiQuizTotalTimeMinutes, setAiQuizTotalTimeMinutes] = useState('5');
@@ -586,9 +593,12 @@ export default function STEMChallengeArena() {
     const questionsToInsert = generatedQuestions.map((q, idx) => ({
       quiz_id: quiz.id,
       question: q.question,
-      options: q.options,
-      correct_answer: q.correctAnswer,
-      explanation: q.explanation || null,
+      options: q.questionFormat === "theory" || q.options.length === 0 ? ["Theory Question — Compare with Model Answer"] : q.options,
+      correct_answer: q.questionFormat === "theory" || q.options.length === 0 ? 0 : q.correctAnswer,
+      explanation:
+        q.questionFormat === "theory"
+          ? [q.modelAnswer ? `Model Answer: ${q.modelAnswer}` : "", q.explanation || ""].filter(Boolean).join("\n\n")
+          : q.explanation || null,
       points: q.points || 10,
       order_index: idx,
     }));
@@ -606,6 +616,28 @@ export default function STEMChallengeArena() {
   const normalizeAIQuestions = (rawList: any[]): Question[] =>
     (rawList || []).map((q: any) => {
       const options: string[] = Array.isArray(q?.options) ? q.options.map((o: any) => String(o ?? "")) : [];
+      const isTheory = q?.questionFormat === "theory" || (options.length === 0 && Boolean(q?.modelAnswer));
+
+      if (isTheory) {
+        const modelAnswer = String(q?.modelAnswer || q?.explanation || "").trim();
+        const markingGuide = Array.isArray(q?.markingGuide)
+          ? q.markingGuide.map((item: any) => String(item ?? "").trim()).filter(Boolean)
+          : [];
+        const rawExp = typeof q?.explanation === "string" ? q.explanation.trim() : "";
+        return {
+          id: q?.id,
+          question: String(q?.question || ""),
+          options: [],
+          correctAnswer: 0,
+          questionFormat: "theory",
+          modelAnswer,
+          markingGuide,
+          sourceReference: typeof q?.sourceReference === "string" ? q.sourceReference.trim() : undefined,
+          explanation: rawExp || modelAnswer || "Compare your written response with the model answer and marking guide.",
+          points: Number(q?.points) || 10,
+        };
+      }
+
       const rawAns = q?.correctAnswer ?? q?.correct_answer ?? 0;
       let correctIdx = 0;
 
@@ -633,6 +665,8 @@ export default function STEMChallengeArena() {
         question: String(q?.question || ""),
         options,
         correctAnswer: correctIdx,
+        questionFormat: "mcq",
+        sourceReference: typeof q?.sourceReference === "string" ? q.sourceReference.trim() : undefined,
         explanation: rawExp || `The correct answer is "${correctText}".`,
         points: Number(q?.points) || 10,
       };
@@ -768,6 +802,20 @@ export default function STEMChallengeArena() {
     setIsLoading(false);
   };
 
+  const extractInvokeErrorMessage = async (error: any, fallbackData?: any): Promise<string> => {
+    if (fallbackData?.error) return String(fallbackData.error);
+    try {
+      const ctx = error?.context;
+      if (ctx && typeof ctx.json === "function") {
+        const payload = await ctx.json();
+        if (payload?.error) return String(payload.error);
+      }
+    } catch {
+      // ignore json parse failure
+    }
+    return error?.message || "Failed to generate questions from the document.";
+  };
+
   const generateDocumentQuestions = async (saveAndShareOnly = false) => {
     // Check if user is rate limited
     if (user && !rateLimiter.isAllowed(user.id)) {
@@ -779,9 +827,9 @@ export default function STEMChallengeArena() {
     // Prevent duplicate concurrent uploads
     let documentHash = "";
     if (documentSource === "upload" && quizFile) {
-      documentHash = `${quizFile.name}_${quizFile.size}_${quizFile.lastModified}`;
+      documentHash = `${quizFile.name}_${quizFile.size}_${quizFile.lastModified}_${documentQuestionFormat}`;
     } else if (documentSource === "paste") {
-      documentHash = `paste_${quizDocText.length}_${selectedDifficulty}`;
+      documentHash = `paste_${quizDocText.length}_${selectedDifficulty}_${documentQuestionFormat}`;
     }
 
     if (pendingUploadsRef.current.has(documentHash)) {
@@ -793,101 +841,49 @@ export default function STEMChallengeArena() {
     setIsLoading(true);
 
     try {
-      const result = await withErrorHandling(async () => {
+      await withErrorHandling(async () => {
         let documentText = "";
+        let documentTitle = quizFile ? quizFile.name : "Pasted Study Notes";
 
         if (documentSource === "upload" && quizFile) {
-          const fileExt = quizFile.name.split('.').pop()?.toLowerCase();
-
-          // Validate file size
           const sizeValidation = fileSizeValidator.validate(quizFile);
           if (!sizeValidation.valid) {
             throw new Error(sizeValidation.error);
           }
 
-          if (fileExt === 'pdf') {
-            // For PDFs, upload and send URL to generate-quiz function
-            // Queue the upload to prevent worker overload
-            const requestId = `pdf_upload_${user?.id}_${documentHash}`;
-            
-            await requestQueue.enqueue(requestId, async () => {
-              const fileName = `quiz-docs/${Date.now()}-${Math.random().toString(36).substring(2)}.pdf`;
-
-              const { data: uploadData, error: uploadError } = await supabase.storage
-                .from('pdf-conversions')
-                .upload(fileName, quizFile);
-
-              if (uploadError) throw uploadError;
-
-              const { data: urlData } = supabase.storage
-                .from('pdf-conversions')
-                .getPublicUrl(fileName);
-
-              // Generate questions directly from PDF using AI
-              const { data, error } = await supabase.functions.invoke('generate-quiz', {
-                body: {
-                  subject: "Document Content",
-                  topic: "Custom Document",
-                  difficulty: selectedDifficulty,
-                  numberOfQuestions: customNumberOfQuestions,
-                  pdfUrl: urlData.publicUrl
-                }
-              });
-
-              if (error) throw error;
-
-              if (data.questions && Array.isArray(data.questions)) {
-                const normalizedQs = normalizeAIQuestions(data.questions);
-                setQuestions(normalizedQs);
-                setSelectedSubject("Document-Based Quiz");
-                setSelectedTopic(quizFile.name);
-                if (saveAndShareOnly) {
-                  await persistGeneratedQuizAsShareable(normalizedQs, {
-                    title: `${quizFile.name.replace(/\.[^/.]+$/, "")} Quiz`,
-                    description: `Generated from document: ${quizFile.name}`,
-                    subject: "Document-Based Quiz",
-                    topic: quizFile.name,
-                    difficulty: selectedDifficulty,
-                  });
-                } else {
-                  setActiveQuizAllowCalculator(aiAllowCalculator);
-                  startGame(normalizedQs);
-                }
-              } else {
-                throw new Error("Invalid response format");
-              }
-            });
-            return; // Exit early since we handled PDF
-          } else {
-            // For text-based files, read directly
-            const fileContent = await quizFile.text();
-            documentText = fileContent;
-          }
+          toast.info(`Extracting content from "${quizFile.name}"...`);
+          const extracted = await extractDocumentTextForAI(quizFile);
+          documentText = extracted.text;
+          documentTitle = `${quizFile.name} (${extracted.pageCount} ${extracted.pageCount === 1 ? "page" : "pages"})`;
         } else if (documentSource === "paste") {
           documentText = quizDocText;
         }
 
-        if (!documentText.trim()) {
-          throw new Error("No text content found in the document");
+        if (!documentText || documentText.trim().length < 30) {
+          throw new Error("Could not find enough readable text in the document. Please check that the file is not empty, encrypted, or an unreadable scan.");
         }
 
-        // Queue the text-based request
-        const requestId = `text_quiz_${user?.id}_${documentHash}`;
-        
+        const requestId = `doc_quiz_${user?.id}_${documentHash}`;
+
         await requestQueue.enqueue(requestId, async () => {
-          const { data, error } = await supabase.functions.invoke('generate-quiz', {
+          const { data, error } = await supabase.functions.invoke("generate-quiz", {
             body: {
               subject: "Document Content",
-              topic: "Custom Document",
+              topic: documentTitle,
+              documentTitle,
               difficulty: selectedDifficulty,
               numberOfQuestions: customNumberOfQuestions,
-              documentText: documentText
-            }
+              questionFormat: documentQuestionFormat,
+              documentText,
+            },
           });
 
-          if (error) throw error;
+          if (error || data?.error) {
+            const detailedMsg = await extractInvokeErrorMessage(error, data);
+            throw new Error(detailedMsg);
+          }
 
-          if (data.questions && Array.isArray(data.questions)) {
+          if (data?.questions && Array.isArray(data.questions) && data.questions.length > 0) {
             const normalizedQs = normalizeAIQuestions(data.questions);
             setQuestions(normalizedQs);
             setSelectedSubject("Document-Based Quiz");
@@ -895,7 +891,7 @@ export default function STEMChallengeArena() {
             if (saveAndShareOnly) {
               await persistGeneratedQuizAsShareable(normalizedQs, {
                 title: quizFile ? `${quizFile.name.replace(/\.[^/.]+$/, "")} Quiz` : "Document Quiz",
-                description: `Generated from uploaded/pasted notes`,
+                description: `Generated directly from document: ${quizFile ? quizFile.name : "Pasted Notes"}`,
                 subject: "Document-Based Quiz",
                 topic: quizFile ? quizFile.name : "Pasted Text",
                 difficulty: selectedDifficulty,
@@ -905,12 +901,13 @@ export default function STEMChallengeArena() {
               startGame(normalizedQs);
             }
           } else {
-            throw new Error("Invalid response format");
+            throw new Error("The AI did not return any questions for this document. Please try fewer questions or a clearer section.");
           }
         });
       }, "document quiz generation");
     } catch (error: any) {
       console.error("Error in generateDocumentQuestions:", error);
+      toast.error(error?.message || "Failed to process this document for question generation.");
     } finally {
       pendingUploadsRef.current.delete(documentHash);
       setIsLoading(false);
@@ -935,6 +932,7 @@ export default function STEMChallengeArena() {
         : new Array(questionsToUse.length).fill(null);
     setUserSubmittedAnswers(initialAnswers);
     setSelectedAnswer(initialAnswers[0] ?? null);
+    setTheoryAnswers({});
     setSubmittedQuiz(false);
     setCalcOpen(false);
 
@@ -1093,6 +1091,13 @@ export default function STEMChallengeArena() {
     let correctCount = 0;
     let totalScore = 0;
     questions.forEach((q, idx) => {
+      if (q.questionFormat === "theory" || q.options.length === 0) {
+        if ((theoryAnswers[idx] || "").trim().length >= 10) {
+          correctCount++;
+          totalScore += q.points;
+        }
+        return;
+      }
       const userAnswer = userSubmittedAnswers[idx];
       if (userAnswer === q.correctAnswer) {
         correctCount++;
@@ -2088,6 +2093,20 @@ export default function STEMChallengeArena() {
                     )}
 
                     <div>
+                      <Label>Question Format</Label>
+                      <Select value={documentQuestionFormat} onValueChange={(v) => setDocumentQuestionFormat(v as "mcq" | "theory" | "mixed")}>
+                        <SelectTrigger className="mt-1">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="mcq">Multiple Choice Questions (MCQ)</SelectItem>
+                          <SelectItem value="theory">Theory / Essay Questions (with Model Answers)</SelectItem>
+                          <SelectItem value="mixed">Mixed (MCQ + Theory Questions)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div>
                       <Label>Difficulty</Label>
                       <Select value={selectedDifficulty} onValueChange={setSelectedDifficulty}>
                         <SelectTrigger>
@@ -2245,6 +2264,20 @@ export default function STEMChallengeArena() {
                 ) : multiSetup ? (
                   /* Multi-Subject Mode */
                   <div className="space-y-4">
+                    <div>
+                      <Label>Question Format</Label>
+                      <Select value={documentQuestionFormat} onValueChange={(v) => setDocumentQuestionFormat(v as "mcq" | "theory" | "mixed")}>
+                        <SelectTrigger className="mt-1">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="mcq">Multiple Choice Questions (MCQ)</SelectItem>
+                          <SelectItem value="theory">Theory / Essay Questions (with Model Answers)</SelectItem>
+                          <SelectItem value="mixed">Mixed (MCQ + Theory Questions)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
                     <div>
                       <Label>Difficulty</Label>
                       <Select value={setupDifficulty} onValueChange={setSetupDifficulty}>
@@ -2469,13 +2502,16 @@ export default function STEMChallengeArena() {
 
                       <TabsContent value="upload" className="space-y-4">
                         <div>
-                          <Label>Upload Document (TXT, PDF, DOC, DOCX - Note: PDF content extraction may be limited)</Label>
+                          <Label>Upload Document (PDF, DOCX, PPTX, XLSX, CSV, TXT)</Label>
                           <Input 
                             type="file" 
-                            accept=".pdf,.ppt,.pptx,.doc,.docx,.txt" 
+                            accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md" 
                             onChange={(e) => setQuizFile(e.target.files?.[0] || null)} 
                             className="mt-1"
                           />
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Text is extracted directly from uploaded PDFs (including scanned PDF OCR) so questions stay grounded in your document.
+                          </p>
                           {quizFile && (
                             <p className="text-sm text-muted-foreground mt-2">
                               Selected: {quizFile.name} ({(quizFile.size / 1024 / 1024).toFixed(2)} MB)
@@ -2496,6 +2532,20 @@ export default function STEMChallengeArena() {
                         </div>
                       </TabsContent>
                     </Tabs>
+
+                    <div>
+                      <Label>Question Format</Label>
+                      <Select value={documentQuestionFormat} onValueChange={(v) => setDocumentQuestionFormat(v as "mcq" | "theory" | "mixed")}>
+                        <SelectTrigger className="mt-1">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="mcq">Multiple Choice Questions (MCQ)</SelectItem>
+                          <SelectItem value="theory">Theory / Essay Questions (with Model Answers)</SelectItem>
+                          <SelectItem value="mixed">Mixed (MCQ + Theory Questions)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
 
                     <div>
                       <Label>Difficulty</Label>
@@ -3829,7 +3879,39 @@ export default function STEMChallengeArena() {
               <QuizCalculator open={calcOpen && activeQuizAllowCalculator} onClose={() => setCalcOpen(false)} />
 
               <Card className="p-6 bg-card">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <Badge variant="secondary" className="text-xs">
+                    {currentQuestion.questionFormat === "theory" || currentQuestion.options.length === 0
+                      ? "Theory Question"
+                      : "Multiple Choice"}
+                  </Badge>
+                  {currentQuestion.sourceReference && (
+                    <Badge variant="outline" className="text-xs">
+                      Source: {currentQuestion.sourceReference}
+                    </Badge>
+                  )}
+                </div>
                 <h3 className="text-xl font-semibold mb-6 text-foreground">{currentQuestion.question}</h3>
+                {currentQuestion.questionFormat === "theory" || currentQuestion.options.length === 0 ? (
+                  <div className="space-y-3">
+                    <Label htmlFor="theory-answer-box" className="text-sm text-muted-foreground">
+                      Write your structured answer below. You will be able to compare it against the AI model answer and marking guide on submission.
+                    </Label>
+                    <Textarea
+                      id="theory-answer-box"
+                      value={theoryAnswers[currentQuestionIndex] || ""}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTheoryAnswers((prev) => ({ ...prev, [currentQuestionIndex]: val }));
+                        const updatedAnswers = [...userSubmittedAnswers];
+                        updatedAnswers[currentQuestionIndex] = val.trim().length > 0 ? 0 : null;
+                        setUserSubmittedAnswers(updatedAnswers);
+                      }}
+                      placeholder="Type your explanation, steps, or answer..."
+                      className="min-h-[160px]"
+                    />
+                  </div>
+                ) : (
                  <RadioGroup value={selectedAnswer !== null ? selectedAnswer.toString() : ""} onValueChange={(val) => handleSelectAnswer(parseInt(val))}>
                   <div className="space-y-3">
                     {currentQuestion.options.map((option, index) => (
@@ -3850,6 +3932,7 @@ export default function STEMChallengeArena() {
                     ))}
                   </div>
                 </RadioGroup>
+                )}
               </Card>
 
               {/* Question Navigator - showing answered questions */}
@@ -4053,20 +4136,26 @@ export default function STEMChallengeArena() {
                   </div>
                   <div className="space-y-3">
                     {questions.map((q, idx) => {
+                      const isTheoryQ = q.questionFormat === "theory" || q.options.length === 0;
+                      const userTheoryText = theoryAnswers[idx] || "";
                       const userAnswer = userSubmittedAnswers[idx];
-                      const isAnswered = userAnswer !== null && userAnswer !== undefined;
+                      const isAnswered = isTheoryQ ? userTheoryText.trim().length > 0 : userAnswer !== null && userAnswer !== undefined;
                       const correctIdx = typeof q.correctAnswer === "number" ? q.correctAnswer : Number(q.correctAnswer ?? 0);
-                      const isCorrect = isAnswered && Number(userAnswer) === correctIdx;
+                      const isCorrect = isTheoryQ ? userTheoryText.trim().length >= 10 : isAnswered && Number(userAnswer) === correctIdx;
                       const correctOptionText = q.options[correctIdx] || "the highlighted option";
                       const explanationText =
                         q.explanation?.trim() ||
-                        `The correct answer is "${correctOptionText}", which directly satisfies the concept tested in this question.`;
+                        (isTheoryQ
+                          ? q.modelAnswer?.trim() || "Compare your answer with the key marking points."
+                          : `The correct answer is "${correctOptionText}", which directly satisfies the concept tested in this question.`);
 
                       return (
                         <Card
                           key={idx}
                           className={`p-3.5 sm:p-4 border-2 ${
-                            isAnswered
+                            isTheoryQ
+                              ? "border-primary/40 bg-primary/5"
+                              : isAnswered
                               ? isCorrect
                                 ? "border-emerald-500/60 bg-emerald-500/10"
                                 : "border-red-500/60 bg-red-500/10"
@@ -4075,8 +4164,15 @@ export default function STEMChallengeArena() {
                         >
                           <div className="space-y-2.5">
                             <div className="flex items-start justify-between gap-2">
-                              <p className="font-semibold text-sm sm:text-base text-foreground">Q{idx + 1}: {q.question}</p>
-                              {isAnswered ? (
+                              <div>
+                                <p className="font-semibold text-sm sm:text-base text-foreground">Q{idx + 1}: {q.question}</p>
+                                {q.sourceReference && (
+                                  <p className="text-[11px] text-muted-foreground mt-0.5">Reference: {q.sourceReference}</p>
+                                )}
+                              </div>
+                              {isTheoryQ ? (
+                                <Badge variant="secondary" className="shrink-0">Theory</Badge>
+                              ) : isAnswered ? (
                                 isCorrect ? (
                                   <Badge className="bg-emerald-600 text-white border-0 shrink-0 gap-1">
                                     <CheckCircle2 className="w-3.5 h-3.5" /> Correct
@@ -4093,6 +4189,32 @@ export default function STEMChallengeArena() {
                               )}
                             </div>
 
+                            {isTheoryQ ? (
+                              <div className="space-y-2">
+                                <div className="p-2.5 rounded-lg bg-secondary/70 border border-border">
+                                  <p className="text-[11px] font-semibold text-muted-foreground mb-1">Your Written Response</p>
+                                  <p className="text-xs sm:text-sm text-foreground whitespace-pre-wrap">
+                                    {userTheoryText.trim() || "No response written."}
+                                  </p>
+                                </div>
+                                {q.modelAnswer && (
+                                  <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
+                                    <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mb-1">Model Answer</p>
+                                    <p className="text-xs sm:text-sm text-foreground whitespace-pre-wrap">{q.modelAnswer}</p>
+                                  </div>
+                                )}
+                                {q.markingGuide && q.markingGuide.length > 0 && (
+                                  <div className="p-2.5 rounded-lg bg-primary/5 border border-primary/20">
+                                    <p className="text-[11px] font-semibold text-primary mb-1">Key Marking Points</p>
+                                    <ul className="list-disc pl-4 space-y-0.5 text-xs text-foreground">
+                                      {q.markingGuide.map((pt, mIdx) => (
+                                        <li key={mIdx}>{pt}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
                             <div className="space-y-1.5">
                               {q.options.map((option, optIdx) => {
                                 const isUserAnswer = isAnswered && Number(userAnswer) === optIdx;
@@ -4126,6 +4248,7 @@ export default function STEMChallengeArena() {
                                 );
                               })}
                             </div>
+                            )}
 
                             <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25">
                               <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mb-0.5">

@@ -18,7 +18,7 @@ export async function fetchTutors(filters: TutorFilters = {}): Promise<TutorProf
     .select(
       `
       *,
-      profiles:user_id (name),
+      profiles:user_id (name, avatar_url),
       tutor_availability (*)
     `
     )
@@ -73,7 +73,7 @@ export async function fetchTutorById(tutorId: string): Promise<TutorProfile | nu
     .select(
       `
       *,
-      profiles:user_id (name),
+      profiles:user_id (name, avatar_url),
       tutor_availability (*)
     `
     )

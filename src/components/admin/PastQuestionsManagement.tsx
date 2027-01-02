@@ -43,6 +43,8 @@ import {
   PastQuestionCollection,
 } from "@/types/pastQuestions";
 import SUBJECTED from "@/pages/Subjects";
+import { BulkMCQUploader } from "@/components/pastQuestions/BulkMCQUploader";
+import { getSubjectsForExamCode } from "@/lib/academicTaxonomy";
 
 interface PastQuestionsManagementProps {
   onLogActivity: (action: string, targetType: string, targetId?: string, details?: any) => Promise<void>;
@@ -103,11 +105,7 @@ export function PastQuestionsManagement({ onLogActivity }: PastQuestionsManageme
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGeneratingAI, setIsGeneratingAI] = useState(false);
-
-  const [bulkFile, setBulkFile] = useState<File | null>(null);
-  const [bulkParsed, setBulkParsed] = useState<any[]>([]);
-  const [bulkErrors, setBulkErrors] = useState<string[]>([]);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [currentUserId, setCurrentUserId] = useState<string>("");
 
   // ── University Library state ──────────────────────────────────────────────
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("programmes");
@@ -171,22 +169,31 @@ export function PastQuestionsManagement({ onLogActivity }: PastQuestionsManageme
   const [collFormStartYear, setCollFormStartYear] = useState<number>(2020);
   const [collFormEndYear, setCollFormEndYear] = useState<number>(new Date().getFullYear());
   const [collFormDocUrl, setCollFormDocUrl] = useState("");
+  const [collFormDocFile, setCollFormDocFile] = useState<File | null>(null);
+  const [collFormCoverFile, setCollFormCoverFile] = useState<File | null>(null);
   const [collFormHasAnswers, setCollFormHasAnswers] = useState(true);
   const [collFormHasMarking, setCollFormHasMarking] = useState(true);
   const [collFormAttribution, setCollFormAttribution] = useState("");
   const [collFormPublished, setCollFormPublished] = useState(true);
 
-  // Deduplicate subjects
+  // Dynamically scoped subjects for selected Exam Body in Question Creation modal
   const uniqueSubjectsList = useMemo(() => {
+    const selectedExam = examTypes.find((e) => e.id === formExamTypeId);
+    if (selectedExam?.code) {
+      return getSubjectsForExamCode(selectedExam.code);
+    }
     const set = new Set<string>();
     SUBJECTED.forEach((s) => {
       if (s.value && s.value.trim()) set.add(s.value.trim());
     });
     return Array.from(set).sort();
-  }, []);
+  }, [examTypes, formExamTypeId]);
 
   useEffect(() => {
     loadData();
+    supabase.auth.getUser().then(({ data }) => {
+      if (data.user?.id) setCurrentUserId(data.user.id);
+    });
   }, []);
 
   useEffect(() => {
@@ -405,6 +412,29 @@ export function PastQuestionsManagement({ onLogActivity }: PastQuestionsManageme
         if (publishError) {
           console.error("Error auto-publishing collection:", publishError);
           throw new Error("Failed to auto-publish collection: " + publishError.message);
+        }
+
+        // Also publish any individual questions submitted under this submission (e.g., CSV/Excel Bulk MCQ uploads)
+        if (publishedCollection?.id) {
+          await (supabase as any)
+            .from("past_questions")
+            .update({
+              is_published: true,
+              is_verified: true,
+              collection_id: publishedCollection.id,
+            })
+            .eq("submission_id", selectedSubmission.id);
+
+          // Link any external video recommendations attached to the submission over to the published collection
+          await (supabase as any)
+            .from("library_video_recommendations")
+            .update({
+              resource_type: "collection",
+              resource_id: publishedCollection.id,
+              is_approved: true,
+            })
+            .eq("resource_type", "submission")
+            .eq("resource_id", selectedSubmission.id);
         }
 
         // If this submission originated from a Challenge Arena quiz, convert its questions
@@ -913,6 +943,43 @@ export function PastQuestionsManagement({ onLogActivity }: PastQuestionsManageme
     }
     setIsSubmitting(true);
     try {
+      let coverImageUrl: string | undefined;
+      let coverImagePath: string | undefined;
+      if (collFormCoverFile && currentUserId) {
+        const ext = collFormCoverFile.name.split(".").pop()?.toLowerCase() || "jpg";
+        const filePath = `${currentUserId}/collection-covers/${crypto.randomUUID()}.${ext}`;
+        const { error: covErr } = await supabase.storage
+          .from("book-covers")
+          .upload(filePath, collFormCoverFile, { contentType: collFormCoverFile.type });
+        if (!covErr) {
+          const { data: pub } = supabase.storage.from("book-covers").getPublicUrl(filePath);
+          coverImageUrl = pub.publicUrl;
+          coverImagePath = filePath;
+        }
+      }
+
+      let resolvedDocUrl = collFormDocUrl.trim() || undefined;
+      let detectedFormats: string[] = ["mcq", "theory"];
+      if (collFormDocFile && currentUserId) {
+        const rawExt = collFormDocFile.name.split(".").pop()?.toLowerCase() || "pdf";
+        const ext = ["pdf", "pptx", "ppt"].includes(rawExt) ? rawExt : "pdf";
+        const contentType =
+          ext === "pptx"
+            ? "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            : ext === "ppt"
+              ? "application/vnd.ms-powerpoint"
+              : "application/pdf";
+        const docPath = `submissions/${currentUserId}/admin_${crypto.randomUUID()}.${ext}`;
+        const { error: docErr } = await supabase.storage
+          .from("past-question-pdfs")
+          .upload(docPath, collFormDocFile, { contentType, upsert: false });
+        if (docErr) throw docErr;
+        resolvedDocUrl = docPath;
+        if (ext === "pptx" || ext === "ppt") {
+          detectedFormats = [ext.toUpperCase(), "Slides"];
+        }
+      }
+
       const newColl = await adminCreateCollection({
         institution_id: collFormInstId,
         programme_id: collFormProgId !== "none" ? collFormProgId : undefined,
@@ -926,8 +993,10 @@ export function PastQuestionsManagement({ onLogActivity }: PastQuestionsManageme
         course_code: collFormCourseCode.trim() || undefined,
         start_year: collFormStartYear,
         end_year: collFormEndYear,
-        supported_formats: ["mcq", "theory"],
-        document_url: collFormDocUrl.trim() || undefined,
+        supported_formats: detectedFormats,
+        document_url: resolvedDocUrl,
+        cover_image_url: coverImageUrl,
+        cover_image_path: coverImagePath,
         has_answers: collFormHasAnswers,
         has_marking_scheme: collFormHasMarking,
         attribution_info: collFormAttribution.trim() || undefined,
@@ -940,7 +1009,7 @@ export function PastQuestionsManagement({ onLogActivity }: PastQuestionsManageme
       setCollFormCourseId("none"); setCollFormTitle(""); setCollFormCompiler("");
       setCollFormDesc(""); setCollFormLevel(""); setCollFormSubject("");
       setCollFormCourseCode(""); setCollFormStartYear(2020);
-      setCollFormEndYear(new Date().getFullYear()); setCollFormDocUrl("");
+      setCollFormEndYear(new Date().getFullYear()); setCollFormDocUrl(""); setCollFormDocFile(null); setCollFormCoverFile(null);
       setCollFormHasAnswers(true); setCollFormHasMarking(true);
       setCollFormAttribution(""); setCollFormPublished(true);
       loadAllCollections();
@@ -1892,70 +1961,31 @@ export function PastQuestionsManagement({ onLogActivity }: PastQuestionsManageme
 
       {/* ── BULK UPLOAD DIALOG ─────────────────────────────────────────── */}
       <Dialog open={bulkUploadOpen} onOpenChange={setBulkUploadOpen}>
-        <DialogContent className="glass-card border-border/80 max-w-lg">
+        <DialogContent className="glass-card border-border/80 max-w-4xl max-h-[88vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-lg font-bold text-foreground flex items-center gap-2">
               <FileSpreadsheet className="w-5 h-5 text-accent" />
-              Bulk Import Past Questions (MCQ & Theory)
+              Bulk Import Past Questions (CSV &amp; Excel)
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Upload an Excel (.xlsx) or CSV file with MCQ questions or Theory questions with model answers.
+              Download sample CSV or Excel templates, validate category-subject mapping and duplicates, fix errors inline, and publish directly.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-3">
-            <div className="flex items-center justify-between p-3 rounded-xl bg-secondary/40 border border-border/40">
-              <div className="space-y-0.5">
-                <span className="text-xs font-semibold text-foreground">Download Spreadsheet Template</span>
-                <p className="text-[11px] text-muted-foreground">Pre-formatted with both MCQ and Theory columns.</p>
-              </div>
-              <Button variant="outline" size="sm" onClick={downloadTemplate} className="gap-1.5 text-xs border-border/60">
-                <Download className="w-3.5 h-3.5 text-accent" /> Template
-              </Button>
-            </div>
-            <div>
-              <label className="text-xs text-muted-foreground font-semibold block mb-1">Assign to Examination Body *</label>
-              <Select value={formExamTypeId} onValueChange={setFormExamTypeId}>
-                <SelectTrigger className="bg-secondary/40 text-xs"><SelectValue placeholder="Select Exam" /></SelectTrigger>
-                <SelectContent>
-                  {examTypes.map((t) => (
-                    <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="border-2 border-dashed border-border/60 rounded-xl p-6 text-center space-y-2">
-              <Upload className="w-8 h-8 text-primary mx-auto" />
-              <p className="text-xs font-medium text-foreground">
-                {bulkFile ? bulkFile.name : "Select .xlsx or .csv file to import"}
-              </p>
-              <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" onChange={handleFileUpload} className="hidden" />
-              <Button size="sm" variant="secondary" onClick={() => fileInputRef.current?.click()} className="text-xs">
-                Browse Files
-              </Button>
-            </div>
-            {bulkParsed.length > 0 && (
-              <div className="p-3 rounded-lg bg-primary/10 border border-primary/20 text-xs text-primary font-medium">
-                ✓ Successfully parsed {bulkParsed.length} questions from file ({bulkParsed.filter((p) => p.format === "theory").length} Theory, {bulkParsed.filter((p) => p.format === "mcq").length} MCQ).
-              </div>
-            )}
-            {bulkErrors.length > 0 && (
-              <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-xs text-destructive space-y-1">
-                {bulkErrors.slice(0, 3).map((err, i) => (
-                  <div key={i}>• {err}</div>
-                ))}
-              </div>
-            )}
+          <div className="py-2">
+            <BulkMCQUploader
+              userId={currentUserId || ""}
+              mode="admin_publish"
+              libraryMode="all"
+              onSuccess={async (summary) => {
+                if (summary.importedCount > 0) {
+                  await onLogActivity("bulk_upload_questions", "past_questions", "bulk", {
+                    count: summary.importedCount,
+                  });
+                  loadData();
+                }
+              }}
+            />
           </div>
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={() => setBulkUploadOpen(false)} className="border-border/60 text-xs">Cancel</Button>
-            <Button
-              onClick={handleExecuteBulkUpload} disabled={isSubmitting || bulkParsed.length === 0}
-              className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold"
-            >
-              {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />}
-              Import {bulkParsed.length} Questions
-            </Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -2339,7 +2369,28 @@ export function PastQuestionsManagement({ onLogActivity }: PastQuestionsManageme
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-muted-foreground block mb-1">Document URL (Google Drive / Supabase / GitHub Raw)</label>
+              <label className="text-xs font-semibold text-muted-foreground block mb-1">Book Cover Image (Optional)</label>
+              <Input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={(e) => setCollFormCoverFile(e.target.files?.[0] || null)}
+                className="bg-secondary/40 text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground block mb-1">Upload Document File (PDF, PPTX, PPT — Optional, up to 50 MB)</label>
+              <Input
+                type="file"
+                accept=".pdf,.pptx,.ppt,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-powerpoint"
+                onChange={(e) => setCollFormDocFile(e.target.files?.[0] || null)}
+                className="bg-secondary/40 text-xs"
+              />
+              {collFormDocFile && (
+                <p className="text-[11px] text-primary mt-1">Selected: {collFormDocFile.name}</p>
+              )}
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground block mb-1">Or Document URL (Google Drive / Supabase / GitHub Raw)</label>
               <Input placeholder="https://drive.google.com/file/... or https://..." value={collFormDocUrl} onChange={(e) => setCollFormDocUrl(e.target.value)} className="bg-secondary/40 text-xs" />
             </div>
             <div>

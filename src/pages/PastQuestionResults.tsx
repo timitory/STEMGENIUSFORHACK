@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { getSessionDetails } from "@/lib/pastQuestionsService";
 import { PastQuestionSession, PastQuestionResponse } from "@/types/pastQuestions";
 import { MatchingTutorsPanel } from "@/components/tutors/MatchingTutorsPanel";
+import { PastQuestionDiscussion } from "@/components/pastQuestions/PastQuestionDiscussion";
 
 export default function PastQuestionResults() {
   const { sessionId } = useParams<{ sessionId: string }>();
@@ -353,6 +354,12 @@ export default function PastQuestionResults() {
                           </div>
                         </div>
                       )}
+
+                      {/* Question-specific Comments & Live Chat Room */}
+                      <PastQuestionDiscussion
+                        questionId={q.id}
+                        questionLabel={`Q${idx + 1} • ${q.subject}`}
+                      />
                     </div>
                   )}
                 </Card>

@@ -6,13 +6,15 @@ import featuresBgImg from "@/assets/dashboard-features-bg.jpg";
 import { supabase } from "@/integrations/supabase/client";
 import { Header } from "@/components/dashboard/Header";
 import { ProgressPanel } from "@/components/dashboard/ProgressPanel";
+import { RecentReadsSection } from "@/components/dashboard/RecentReadsSection";
 import { ChallengeCard } from "@/components/dashboard/ChallengeCard";
 import { FeatureCard } from "@/components/dashboard/FeatureCard";
 import { PremiumBanner } from "@/components/dashboard/PremiumBanner";
 import { AIDialog } from "@/components/dashboard/AIDialog";
+import { LiveQuizQuickModal } from "@/components/liveQuiz/LiveQuizQuickModal";
 import { 
   Calculator, Beaker, Cpu, Brain, Mic, Lightbulb, BookOpen, Video, FileText, Atom, GraduationCap, PlayCircle, Briefcase,
-  Rocket, Flame, Target, Zap, Trophy, Plus, Users, Radio, Sparkles, Stethoscope
+  Rocket, Flame, Target, Zap, Trophy, Plus, Users, Radio, Sparkles, Stethoscope, Headphones
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -25,6 +27,7 @@ export default function Index() {
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
   const [aiDialogType, setAiDialogType] = useState<"homework" | "tutor">("tutor");
   const [aiDialogTitle, setAiDialogTitle] = useState("");
+  const [liveQuizModalOpen, setLiveQuizModalOpen] = useState(false);
   const [stats, setStats] = useState({ quizzes: 0, streak: 0, liveRank: 0, totalRanked: 0 });
 
   useEffect(() => {
@@ -289,79 +292,83 @@ export default function Index() {
                 ))}
               </div>
 
-              {/* Live Quiz Section - New Feature Integration */}
-              <section className="relative rounded-2xl overflow-hidden">
-                <div className="absolute inset-0 bg-gradient-to-br from-primary/5 via-accent/5 to-transparent" />
+              {/* Personalized Recent Reads (Books, Past Questions & PDFs) */}
+              {user?.id && (
+                <RecentReadsSection userId={user.id} isPremium={Boolean(profile?.is_premium)} />
+              )}
+
+              {/* Live Quiz Section - Synchronized Kahoot-Style Multiplayer Arena */}
+              <section className="relative rounded-2xl overflow-hidden border border-primary/20">
+                <div className="absolute inset-0 bg-gradient-to-br from-primary/10 via-accent/5 to-transparent" />
                 <div className="absolute inset-0 bg-gradient-to-b from-background/85 via-background/95 to-background" />
                 <div className="relative p-4 sm:p-6">
-                  <div className="flex items-center justify-between mb-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
                     <div className="flex items-center gap-3">
                       <div className="w-10 h-10 rounded-xl bg-primary/15 flex items-center justify-center">
                         <Trophy className="w-5 h-5 text-primary" />
                       </div>
                       <div>
-                        <h2 className="text-lg font-bold text-foreground">🎯 Live Quiz</h2>
-                        <p className="text-xs text-muted-foreground">Challenge yourself in real-time multiplayer quizzes</p>
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-lg font-bold text-foreground">Live Quiz Arena</h2>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30">
+                            <Radio className="w-2.5 h-2.5 animate-pulse" /> LIVE
+                          </span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Synchronized Kahoot-style text, audio sound & visual quizzes
+                        </p>
                       </div>
                     </div>
-                    <button disabled={!isAdmin}
+                    <button
                       onClick={() => navigate("/live-quiz")}
                       className="text-xs text-primary font-semibold hover:underline"
                     >
-                      Explore →
+                      Explore Hub →
                     </button>
                   </div>
-                  <div className="relative">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
-                      {/* Create Quiz Card */}
-                      <button disabled={!isAdmin}
-                        onClick={() => navigate("/live-quiz/create")}
-                        className={`relative overflow-hidden rounded-xl p-4 sm:p-6 bg-gradient-to-br from-primary to-primary/70 text-white group transition-all duration-300 min-h-[120px] sm:min-h-auto ${!isAdmin ? 'opacity-50 cursor-not-allowed' : 'hover:shadow-[0_0_40px_-12px_hsl(271_91%_65%_/_0.4)]'}`}
-                      >
-                        <div className="absolute inset-0 bg-white/0 group-hover:bg-white/10 transition-colors" />
-                        <div className="absolute top-0 right-0 w-24 h-24 sm:w-32 sm:h-32 bg-white/5 rounded-full -mr-12 sm:-mr-16 -mt-12 sm:-mt-16 group-hover:scale-150 transition-transform" />
-                        <div className="relative flex flex-col h-full">
-                          <div className="flex items-center justify-between mb-2 sm:mb-3">
-                            <h3 className="font-bold text-base sm:text-lg">Create Quiz</h3>
-                            <Plus className="w-4 h-4 sm:w-5 sm:h-5 opacity-80" />
-                          </div>
-                          <p className="text-white/90 text-xs sm:text-sm line-clamp-2">Build engaging quizzes with multiple input methods</p>
-                          <div className="mt-auto flex items-center gap-2 text-white/70 text-xs pt-2 sm:pt-3">
-                            <span>→ Start now</span>
-                          </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
+                    {/* Host / Create Quiz Card */}
+                    <button
+                      onClick={() => navigate("/live-quiz/create")}
+                      className="relative overflow-hidden rounded-xl p-4 sm:p-6 bg-gradient-to-br from-primary to-primary/75 text-white text-left group transition-all duration-300 hover:shadow-[0_0_40px_-12px_hsl(271_91%_65%_/_0.45)] min-h-[120px]"
+                    >
+                      <div className="absolute inset-0 bg-white/0 group-hover:bg-white/10 transition-colors" />
+                      <div className="absolute top-0 right-0 w-24 h-24 sm:w-32 sm:h-32 bg-white/5 rounded-full -mr-12 sm:-mr-16 -mt-12 sm:-mt-16 group-hover:scale-150 transition-transform" />
+                      <div className="relative flex flex-col h-full">
+                        <div className="flex items-center justify-between mb-2 sm:mb-3">
+                          <h3 className="font-bold text-base sm:text-lg">Host Live Quiz</h3>
+                          <Plus className="w-4 h-4 sm:w-5 sm:h-5 opacity-90" />
                         </div>
-                      </button>
-                      
-                      {/* Join Quiz Card */}
-                      <button disabled={!isAdmin}
-                        onClick={() => navigate("/live-quiz")}
-                        className={`relative overflow-hidden rounded-xl p-4 sm:p-6 bg-gradient-to-br from-accent to-accent/70 text-accent-foreground group transition-all duration-300 min-h-[120px] sm:min-h-auto ${!isAdmin ? 'opacity-50 cursor-not-allowed' : 'hover:shadow-[0_0_40px_-12px_hsl(45_100%_60%_/_0.3)]'}`}
-                      >
-                        <div className="absolute inset-0 bg-white/0 group-hover:bg-white/10 transition-colors" />
-                        <div className="absolute top-0 right-0 w-24 h-24 sm:w-32 sm:h-32 bg-white/5 rounded-full -mr-12 sm:-mr-16 -mt-12 sm:-mt-16 group-hover:scale-150 transition-transform" />
-                        <div className="relative flex flex-col h-full">
-                          <div className="flex items-center justify-between mb-2 sm:mb-3">
-                            <h3 className="font-bold text-base sm:text-lg">Join Quiz</h3>
-                            <Users className="w-4 h-4 sm:w-5 sm:h-5 opacity-80" />
-                          </div>
-                          <p className="text-accent-foreground/90 text-xs sm:text-sm line-clamp-2">Compete with friends using a simple invite code</p>
-                          <div className="mt-auto flex items-center gap-2 text-accent-foreground/70 text-xs pt-2 sm:pt-3">
-                            <span>→ Enter code</span>
-                          </div>
-                        </div>
-                      </button>
-                    </div>
-
-                    {/* Coming Soon Overlay for Non-Admins */}
-                    {!isAdmin && (
-                      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm rounded-xl flex flex-col items-center justify-center gap-3 p-6">
-                        <div className="text-center space-y-2">
-                          <h3 className="text-xl font-bold text-white">🚀 Coming Soon</h3>
-                          <p className="text-white/90 text-sm">The Live Quiz feature is still under development.</p>
-                          <p className="text-white/80 text-xs">Normal quiz creation is accessible in the<br /><span className="font-semibold">STEM Challenge Arena</span></p>
+                        <p className="text-white/90 text-xs sm:text-sm line-clamp-2">
+                          Create timed text, audio sound, True/False & MCQ arenas
+                        </p>
+                        <div className="mt-auto flex items-center gap-2 text-white/80 text-xs pt-2 sm:pt-3 font-medium">
+                          <Headphones className="w-3.5 h-3.5" />
+                          <span>→ Create & get Game PIN</span>
                         </div>
                       </div>
-                    )}
+                    </button>
+
+                    {/* Join Quiz Modal Card */}
+                    <button
+                      onClick={() => setLiveQuizModalOpen(true)}
+                      className="relative overflow-hidden rounded-xl p-4 sm:p-6 bg-gradient-to-br from-accent to-accent/75 text-accent-foreground text-left group transition-all duration-300 hover:shadow-[0_0_40px_-12px_hsl(45_100%_60%_/_0.35)] min-h-[120px]"
+                    >
+                      <div className="absolute inset-0 bg-white/0 group-hover:bg-white/10 transition-colors" />
+                      <div className="absolute top-0 right-0 w-24 h-24 sm:w-32 sm:h-32 bg-white/5 rounded-full -mr-12 sm:-mr-16 -mt-12 sm:-mt-16 group-hover:scale-150 transition-transform" />
+                      <div className="relative flex flex-col h-full">
+                        <div className="flex items-center justify-between mb-2 sm:mb-3">
+                          <h3 className="font-bold text-base sm:text-lg">Join with PIN</h3>
+                          <Users className="w-4 h-4 sm:w-5 sm:h-5 opacity-90" />
+                        </div>
+                        <p className="text-accent-foreground/90 text-xs sm:text-sm line-clamp-2">
+                          Enter a Game PIN or browse open lobbies for real-time battles
+                        </p>
+                        <div className="mt-auto flex items-center gap-2 text-accent-foreground/80 text-xs pt-2 sm:pt-3 font-medium">
+                          <span>→ Open Live Quiz Modal</span>
+                        </div>
+                      </div>
+                    </button>
                   </div>
                 </div>
               </section>
@@ -453,6 +460,7 @@ export default function Index() {
       </footer>
 
       <AIDialog open={aiDialogOpen} onOpenChange={setAiDialogOpen} title={aiDialogTitle} type={aiDialogType} />
+      <LiveQuizQuickModal open={liveQuizModalOpen} onOpenChange={setLiveQuizModalOpen} />
     </div>
   );
 }

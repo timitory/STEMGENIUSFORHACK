@@ -35,6 +35,7 @@ import { getExamTypes } from "@/lib/pastQuestionsService";
 import { VirtualClass, ClassRecording } from "@/types/virtualClasses";
 import { ExamType } from "@/types/pastQuestions";
 import SUBJECTED from "./Subjects";
+import { TutorAvatar } from "@/components/tutors/TutorAvatar";
 
 export default function VirtualClassesHub() {
   const navigate = useNavigate();
@@ -669,19 +670,27 @@ export default function VirtualClassesHub() {
                             </span>
                           </div>
 
-                          <h3 className="font-bold text-base text-foreground leading-snug">
-                            {cls.title}
-                          </h3>
-
-                          <p className="text-xs text-muted-foreground line-clamp-2">
-                            {cls.description || "Join this live revision session with interactive Q&A."}
-                          </p>
+                          <div className="flex items-start gap-3.5">
+                            <TutorAvatar
+                              name={cls.host?.name || "Verified Educator"}
+                              avatarUrl={cls.host?.avatar_url}
+                              size="lg"
+                              verified
+                            />
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <h3 className="font-bold text-base text-foreground leading-snug">
+                                {cls.title}
+                              </h3>
+                              <p className="text-xs font-semibold text-primary">
+                                Hosted by {cls.host?.name || "Verified Educator"}
+                              </p>
+                              <p className="text-xs text-muted-foreground line-clamp-2">
+                                {cls.description || "Join this live revision session with interactive Q&A."}
+                              </p>
+                            </div>
+                          </div>
 
                           <div className="text-xs text-muted-foreground space-y-1 pt-1">
-                            <div className="flex items-center gap-2">
-                              <Users className="w-3.5 h-3.5 text-primary" />
-                              <span>Host: {cls.host?.name || "Verified Educator"}</span>
-                            </div>
                             <div className="flex items-center gap-2">
                               <Clock className="w-3.5 h-3.5 text-accent" />
                               <span>

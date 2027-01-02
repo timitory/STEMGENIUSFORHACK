@@ -47,6 +47,7 @@ export interface VirtualClass {
   // Joins
   host?: {
     name: string;
+    avatar_url?: string | null;
   };
   exam_types?: ExamType;
   institutions?: Institution;

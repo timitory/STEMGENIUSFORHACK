@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Upload, Image, FileText, Video, Check, Package, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight, Upload, Image, FileText, Video, Check, Package, Sparkles, Plus, Trash2 } from "lucide-react";
+import { addVideoRecommendation, parseAndValidateExternalVideoUrl } from "@/lib/pdfReadingService";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -22,7 +23,6 @@ const STEPS = [
 const categories = ["Mathematics", "Physics", "Chemistry", "Biology", "Computer Science", "Engineering", "General"];
 const productTypes = [
   { value: "book", label: "Book / eBook", desc: "PDF books and study guides" },
-  { value: "video", label: "Video Course", desc: "Educational video content" },
   { value: "academic_material", label: "Academic Material", desc: "Notes, past questions, etc." },
 ];
 const bookTypes = [
@@ -47,7 +47,10 @@ export default function BookPublish() {
   const [stockQuantity, setStockQuantity] = useState("");
   const [coverImage, setCoverImage] = useState<File | null>(null);
   const [pdfFile, setPdfFile] = useState<File | null>(null);
-  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoLinks, setVideoLinks] = useState<Array<{ url: string; title: string; description: string }>>([]);
+  const [newVideoUrl, setNewVideoUrl] = useState("");
+  const [newVideoTitle, setNewVideoTitle] = useState("");
+  const [newVideoDesc, setNewVideoDesc] = useState("");
   const [coverPreview, setCoverPreview] = useState<string | null>(null);
 
   const handleCoverChange = (file: File | null) => {
@@ -91,15 +94,11 @@ export default function BookPublish() {
       if (pdfError) throw pdfError;
       pdfUrl = pdfPath;
 
-      if (videoFile) {
-        const videoPath = `${user.id}/${Date.now()}_${videoFile.name}`;
-        const { error: videoError } = await supabase.storage.from("book-videos").upload(videoPath, videoFile);
-        if (videoError) throw videoError;
-        const { data: { publicUrl } } = supabase.storage.from("book-videos").getPublicUrl(videoPath);
-        videoUrl = publicUrl;
+      if (videoLinks.length > 0) {
+        videoUrl = videoLinks[0].url;
       }
 
-      const { error: bookError } = await supabase.from("books").insert([{
+      const { data: insertedBook, error: bookError } = await supabase.from("books").insert([{
         author_id: user.id,
         title,
         description,
@@ -114,9 +113,26 @@ export default function BookPublish() {
         requires_delivery: requiresDelivery,
         delivery_fee: requiresDelivery ? parseFloat(deliveryFee || "0") : 0,
         stock_quantity: requiresDelivery ? parseInt(stockQuantity || "0") : 0,
-      }]);
+      }]).select("id").single();
 
       if (bookError) throw bookError;
+
+      if (insertedBook?.id && videoLinks.length > 0) {
+        for (const vid of videoLinks) {
+          try {
+            await addVideoRecommendation({
+              resourceType: "book",
+              resourceId: insertedBook.id,
+              contributorId: user.id,
+              videoUrl: vid.url,
+              title: vid.title,
+              description: vid.description,
+            });
+          } catch (vidErr) {
+            console.warn("Could not save recommended video:", vidErr);
+          }
+        }
+      }
       toast.success("Product submitted! It will appear on the marketplace after admin approval. 🎉");
       navigate("/marketplace/dashboard");
     } catch (error: any) {
@@ -323,9 +339,7 @@ export default function BookPublish() {
 
             {/* Main File */}
             <div>
-              <Label className="mb-2 block">
-                {productType === "video" ? "Video File *" : "PDF File *"}
-              </Label>
+              <Label className="mb-2 block">PDF File *</Label>
               <label className={`flex items-center gap-4 p-4 border-2 border-dashed rounded-xl cursor-pointer transition-colors ${
                 pdfFile ? "border-primary bg-primary/5" : "border-border hover:border-primary/50 bg-muted/30"
               }`}>
@@ -340,41 +354,86 @@ export default function BookPublish() {
                     </>
                   ) : (
                     <>
-                      <p className="font-medium text-sm text-muted-foreground">Click to upload {productType === "video" ? "video" : "PDF"}</p>
-                      <p className="text-xs text-muted-foreground">{productType === "video" ? "MP4, MOV" : "PDF"} up to 50MB</p>
+                      <p className="font-medium text-sm text-muted-foreground">Click to upload PDF</p>
+                      <p className="text-xs text-muted-foreground">PDF document</p>
                     </>
                   )}
                 </div>
                 {pdfFile && <Check className="w-5 h-5 text-primary" />}
-                <input type="file" accept={productType === "video" ? "video/*" : ".pdf"} className="hidden" onChange={(e) => setPdfFile(e.target.files?.[0] || null)} />
+                <input type="file" accept=".pdf,application/pdf" className="hidden" onChange={(e) => setPdfFile(e.target.files?.[0] || null)} />
               </label>
             </div>
 
-            {/* Promo Video */}
-            <div>
-              <Label className="mb-2 block">Promotional Video (Optional)</Label>
-              <label className={`flex items-center gap-4 p-4 border-2 border-dashed rounded-xl cursor-pointer transition-colors ${
-                videoFile ? "border-accent bg-accent/5" : "border-border hover:border-accent/50 bg-muted/30"
-              }`}>
-                <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${videoFile ? "bg-accent/20" : "bg-muted"}`}>
-                  <Video className={`w-6 h-6 ${videoFile ? "text-accent" : "text-muted-foreground"}`} />
+            {/* External Recommended Videos (URLs Only) */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <Label>Recommended Explanation Videos (Optional — External Links Only)</Label>
+                <span className="text-[11px] text-muted-foreground">No video uploads</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <Input
+                  value={newVideoUrl}
+                  onChange={(e) => setNewVideoUrl(e.target.value)}
+                  placeholder="https://www.youtube.com/watch?v=... (YouTube, Vimeo, Khan Academy)"
+                  className="sm:col-span-2 text-xs"
+                />
+                <Input
+                  value={newVideoTitle}
+                  onChange={(e) => setNewVideoTitle(e.target.value)}
+                  placeholder="Video title (optional)"
+                  className="text-xs"
+                />
+                <Input
+                  value={newVideoDesc}
+                  onChange={(e) => setNewVideoDesc(e.target.value)}
+                  placeholder="Why is this video helpful?"
+                  className="text-xs"
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const check = parseAndValidateExternalVideoUrl(newVideoUrl);
+                  if (!check.valid || !check.normalizedUrl) {
+                    toast.error(check.error || "Invalid external video URL.");
+                    return;
+                  }
+                  setVideoLinks((prev) => [
+                    ...prev,
+                    {
+                      url: check.normalizedUrl!,
+                      title: newVideoTitle.trim() || check.platform || "Explanation Video",
+                      description: newVideoDesc.trim(),
+                    },
+                  ]);
+                  setNewVideoUrl("");
+                  setNewVideoTitle("");
+                  setNewVideoDesc("");
+                  toast.success("External video link added.");
+                }}
+                className="text-xs gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Video URL
+              </Button>
+              {videoLinks.map((v, idx) => (
+                <div key={idx} className="flex items-center justify-between p-2 rounded-lg bg-muted/40 border border-border text-xs">
+                  <div className="min-w-0">
+                    <p className="font-medium truncate">{v.title}</p>
+                    <p className="text-[11px] text-primary truncate">{v.url}</p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="h-7 w-7 text-destructive shrink-0"
+                    onClick={() => setVideoLinks((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </Button>
                 </div>
-                <div className="flex-1">
-                  {videoFile ? (
-                    <>
-                      <p className="font-medium text-sm">{videoFile.name}</p>
-                      <p className="text-xs text-muted-foreground">{(videoFile.size / (1024 * 1024)).toFixed(2)} MB</p>
-                    </>
-                  ) : (
-                    <>
-                      <p className="font-medium text-sm text-muted-foreground">Click to upload promo video</p>
-                      <p className="text-xs text-muted-foreground">Short preview video for buyers</p>
-                    </>
-                  )}
-                </div>
-                {videoFile && <Check className="w-5 h-5 text-accent" />}
-                <input type="file" accept="video/*" className="hidden" onChange={(e) => setVideoFile(e.target.files?.[0] || null)} />
-              </label>
+              ))}
             </div>
           </Card>
         )}

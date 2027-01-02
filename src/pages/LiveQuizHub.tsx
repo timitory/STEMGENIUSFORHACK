@@ -1,269 +1,369 @@
-import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
-import { Plus, Users, LogOut, Video, Radio, Sparkles } from 'lucide-react';
-import * as liveQuizUtils from '@/lib/liveQuizUtils';
-import { supabase } from '@/integrations/supabase/client';
-import { createVirtualClass } from '@/lib/virtualClassService';
-
-interface Quiz {
-  id: string;
-  title: string;
-  description: string;
-  invite_code: string;
-  status: string;
-  questions_count: number;
-  created_at: string;
-}
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import {
+  ArrowLeft,
+  ArrowRight,
+  BarChart3,
+  Crown,
+  Headphones,
+  Loader2,
+  Play,
+  Plus,
+  Radio,
+  RotateCw,
+  Sparkles,
+  Trophy,
+  Users,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  duplicateLiveQuizRoom,
+  fetchLiveQuizHubLists,
+  joinLiveQuizByCode,
+  type LiveQuizRoom,
+} from "@/lib/liveQuizService";
+import { supabase } from "@/integrations/supabase/client";
+import { toast } from "sonner";
 
 export const LiveQuizHub: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
-  const [joinCode, setJoinCode] = useState('');
-  const [username, setUsername] = useState('');
+  const [inviteCode, setInviteCode] = useState(
+    (searchParams.get("pin") ?? "").toUpperCase()
+  );
+  const [nickname, setNickname] = useState("");
+  const [joining, setJoining] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [userId, setUserId] = useState<string | null>(null);
+  const [rematchingId, setRematchingId] = useState<string | null>(null);
 
-  // Get current user
-  useEffect(() => {
-    const getCurrentUser = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        setUserId(user.id);
-        setUsername(user.user_metadata?.full_name || user.email?.split('@')[0] || 'Player');
-      }
-    };
+  const [publicRooms, setPublicRooms] = useState<LiveQuizRoom[]>([]);
+  const [hostedRooms, setHostedRooms] = useState<LiveQuizRoom[]>([]);
+  const [joinedRooms, setJoinedRooms] = useState<LiveQuizRoom[]>([]);
 
-    getCurrentUser();
-  }, []);
-
-  // Handle join by code
-  const handleJoinByCode = async () => {
-    if (!joinCode.trim()) {
-      setError('Please enter an invite code');
-      return;
-    }
-
-    if (!username.trim()) {
-      setError('Please enter your name');
-      return;
-    }
-
+  const loadHub = useCallback(async () => {
     setLoading(true);
-    setError(null);
-
     try {
-      const result = await liveQuizUtils.joinLiveQuiz(joinCode, username);
-      if (result) {
-        navigate(`/live-quiz/${result.quiz.id}/lobby`);
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) {
+        setLoading(false);
+        return;
       }
+      const lists = await fetchLiveQuizHubLists(user.id);
+      setPublicRooms(lists.publicRooms);
+      setHostedRooms(lists.hostedRooms);
+      setJoinedRooms(lists.joinedRooms);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to join quiz');
+      setError(err instanceof Error ? err.message : "Failed to load live quizzes");
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  // Handle logout
-  const handleLogout = async () => {
-    try {
-      await supabase.auth.signOut();
-      navigate('/auth');
-    } catch (err) {
-      setError('Failed to logout');
-    }
-  };
+  useEffect(() => {
+    loadHub();
+  }, [loadHub]);
 
-  const [isStartingMeeting, setIsStartingMeeting] = useState(false);
-
-  const handleStartInstantMeeting = async () => {
-    if (!userId) {
-      navigate('/auth');
+  const handleJoin = async (codeOverride?: string) => {
+    const cleanPin = (codeOverride ?? inviteCode).trim().toUpperCase();
+    if (!cleanPin) {
+      setError("Please enter a Game PIN");
       return;
     }
-    setIsStartingMeeting(true);
+    setJoining(true);
+    setError(null);
     try {
-      const newClass = await createVirtualClass(userId, {
-        title: `${username}'s Live Study Meeting`,
-        description: "Interactive real-time study session and quiz discussion with live camera, screen sharing, and audio.",
-        subject: "STEM Live Study",
-        scheduledStart: new Date().toISOString(),
-        durationMinutes: 90,
-        maxCapacity: 1000,
-        accessType: "public",
-        meetingFormat: "webinar",
-        isRecordingEnabled: true,
-        isInstant: true,
-        hostAnnouncements: `Welcome to ${username}'s live study meeting! Turn on your mic or raise hand to speak.`,
-      });
-
-      if (newClass) {
-        navigate(`/virtual-classes/room/${newClass.room_id}`);
+      const { quiz } = await joinLiveQuizByCode(cleanPin, nickname);
+      toast.success(`Joined "${quiz.title}"!`);
+      if (quiz.phase === "completed" || quiz.status === "completed") {
+        navigate(`/live-quiz/${quiz.id}/final`);
+      } else if (quiz.phase === "lobby" || quiz.status === "waiting") {
+        navigate(`/live-quiz/${quiz.id}/lobby`);
+      } else {
+        navigate(`/live-quiz/${quiz.id}/play`);
       }
-    } catch (err: any) {
-      setError(err.message || "Failed to start meeting");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to join quiz";
+      setError(msg);
+      toast.error(msg);
     } finally {
-      setIsStartingMeeting(false);
+      setJoining(false);
     }
+  };
+
+  const handleRematch = async (quizId: string) => {
+    setRematchingId(quizId);
+    try {
+      const cloned = await duplicateLiveQuizRoom(quizId);
+      toast.success(`Rematch lobby created! PIN: ${cloned.invite_code}`);
+      navigate(`/live-quiz/${cloned.id}/lobby`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not duplicate quiz");
+    } finally {
+      setRematchingId(null);
+    }
+  };
+
+  const openRoom = (room: LiveQuizRoom) => {
+    if (room.phase === "completed" || room.status === "completed") {
+      navigate(`/live-quiz/${room.id}/final`);
+    } else if (room.phase === "lobby" || room.status === "waiting") {
+      navigate(`/live-quiz/${room.id}/lobby`);
+    } else {
+      navigate(`/live-quiz/${room.id}/play`);
+    }
+  };
+
+  const renderRoomCard = (room: LiveQuizRoom, isOwner: boolean) => {
+    const isCompleted = room.phase === "completed" || room.status === "completed";
+    const isLive =
+      !isCompleted && room.phase !== "lobby" && room.status !== "waiting";
+
+    return (
+      <Card
+        key={room.id}
+        className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-primary/50 transition-colors"
+      >
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-bold text-base truncate">{room.title}</h3>
+            <Badge variant="outline" className="font-mono text-xs">
+              PIN: {room.invite_code}
+            </Badge>
+            {isLive && (
+              <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30">
+                <Radio className="w-3 h-3 mr-1 animate-pulse" /> Live Now
+              </Badge>
+            )}
+            {isCompleted && <Badge variant="secondary">Completed</Badge>}
+            {!isLive && !isCompleted && (
+              <Badge className="bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/30">
+                In Lobby
+              </Badge>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-2">
+            <span>{room.subject || "General STEM"}</span>
+            <span>• {room.questions_count} Questions</span>
+            <span>• {room.time_per_question}s timer</span>
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {isOwner && isCompleted && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={rematchingId === room.id}
+              onClick={() => handleRematch(room.id)}
+            >
+              <RotateCw
+                className={`w-3.5 h-3.5 mr-1 ${
+                  rematchingId === room.id ? "animate-spin" : ""
+                }`}
+              />
+              Rematch
+            </Button>
+          )}
+          <Button size="sm" onClick={() => openRoom(room)}>
+            {isCompleted ? (
+              <>
+                <BarChart3 className="w-3.5 h-3.5 mr-1.5" /> Podium & Report
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5 mr-1.5 fill-current" />{" "}
+                {isOwner ? "Enter Room" : "Join"}
+              </>
+            )}
+          </Button>
+        </div>
+      </Card>
+    );
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-4">
-      <div className="max-w-2xl mx-auto">
+    <div className="min-h-screen bg-background py-6 sm:py-8 px-4">
+      <div className="max-w-5xl mx-auto space-y-6">
         {/* Header */}
-        <div className="mb-8 flex items-center justify-between">
-          <div>
-            <h1 className="text-4xl font-bold text-gray-900 mb-2">Live Quiz Hub</h1>
-            <p className="text-gray-600">Join or create a live quiz and compete with others</p>
-          </div>
-          <Button
-            onClick={handleLogout}
-            variant="outline"
-            className="border-2 text-red-600 hover:bg-red-50 flex items-center gap-2"
-          >
-            <LogOut className="h-4 w-4" />
-            Logout
-          </Button>
-        </div>
-
-        {/* Welcome Card */}
-        <Card className="mb-8 p-8 shadow-lg bg-white border-2 border-indigo-200">
-          <div className="text-center">
-            <p className="text-lg text-gray-700 mb-2">Welcome back!</p>
-            <p className="text-2xl font-bold text-indigo-600">{username}</p>
-          </div>
-        </Card>
-
-        {/* Start Live Study Meeting / Video Conference */}
-        <Card className="mb-8 p-6 sm:p-8 shadow-lg bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 border-2 border-indigo-200">
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => navigate("/dashboard")}
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </Button>
             <div>
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-xs font-bold mb-2">
-                <Radio className="h-3 w-3 animate-pulse text-indigo-600" />
-                Live Video & Audio Meeting
-              </div>
-              <h2 className="text-2xl font-bold text-gray-900 mb-1">Start a Live Study Meeting</h2>
-              <p className="text-gray-600 text-sm max-w-md">
-                Launch an instant live room for up to 1,000 participants with screen sharing, stage video, audio discussion, and live Q&A.
+              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight flex items-center gap-2">
+                <Trophy className="w-7 h-7 text-amber-500" />
+                Live Quiz Arena
+              </h1>
+              <p className="text-xs sm:text-sm text-muted-foreground">
+                Synchronized multiplayer Kahoot-style competitions with text, sound clips & speed streaks
               </p>
             </div>
-            <Button
-              onClick={handleStartInstantMeeting}
-              disabled={isStartingMeeting}
-              className="w-full sm:w-auto px-6 py-4 text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-md flex items-center justify-center gap-2 shrink-0"
-            >
-              <Video className="h-4 w-4" />
-              {isStartingMeeting ? 'Launching Room...' : 'Start Live Meeting Now'}
-            </Button>
           </div>
-        </Card>
 
-        {/* Join Quiz Section */}
-        <Card className="mb-8 p-8 shadow-lg bg-white">
-          <h2 className="text-2xl font-bold text-gray-900 mb-6">Join a Quiz</h2>
+          <Button
+            size="lg"
+            onClick={() => navigate("/live-quiz/create")}
+            className="bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-bold shadow-md"
+          >
+            <Plus className="w-4 h-4 mr-2" /> Host New Live Quiz
+          </Button>
+        </div>
 
-          <div className="space-y-4">
-            <div>
-              <label className="block text-sm font-semibold text-gray-900 mb-2">
-                Invite Code
-              </label>
-              <input
-                type="text"
-                value={joinCode}
-                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="e.g., ABC123"
-                maxLength={6}
-                className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg text-center text-lg font-bold tracking-widest focus:outline-none focus:border-indigo-600 focus:bg-indigo-50 uppercase"
-              />
-              <p className="text-xs text-gray-500 mt-2">Ask the quiz creator for the code</p>
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-gray-900 mb-2">
-                Your Name (for leaderboard)
-              </label>
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="Enter your name"
-                className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:outline-none focus:border-indigo-600 focus:bg-indigo-50"
-              />
-            </div>
-
-            {error && (
-              <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
-                <p className="text-red-700 font-semibold text-sm">{error}</p>
+        {/* Kahoot Join Hero Card */}
+        <Card className="p-6 sm:p-8 bg-gradient-to-br from-indigo-950 via-slate-900 to-purple-950 text-white border-primary/30 shadow-xl">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+            <div className="space-y-3">
+              <Badge className="bg-amber-400/20 text-amber-300 border-amber-400/40">
+                <Sparkles className="w-3.5 h-3.5 mr-1" /> Instant PIN Join
+              </Badge>
+              <h2 className="text-2xl sm:text-3xl font-extrabold">
+                Got a Game PIN? Jump right in!
+              </h2>
+              <p className="text-sm text-slate-300">
+                Compete simultaneously with synchronized server timers, live response charts, streak bonuses, audio sound questions, and final champion podiums.
+              </p>
+              <div className="flex flex-wrap gap-3 text-xs text-indigo-200 pt-1">
+                <span className="inline-flex items-center gap-1">
+                  <Headphones className="w-3.5 h-3.5" /> Audio & Text Quizzes
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5" /> Live Standings
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Crown className="w-3.5 h-3.5" /> Podium & Analytics
+                </span>
               </div>
-            )}
+            </div>
 
-            <Button
-              onClick={handleJoinByCode}
-              disabled={!joinCode.trim() || !username.trim() || loading}
-              className="w-full py-4 text-lg font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {loading ? 'Joining...' : 'Join Quiz'}
-            </Button>
+            <div className="bg-white/10 backdrop-blur-md rounded-2xl p-5 border border-white/15 space-y-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs uppercase tracking-wider text-indigo-200">
+                  6-Character Game PIN
+                </Label>
+                <Input
+                  value={inviteCode}
+                  onChange={(e) => {
+                    setInviteCode(e.target.value.toUpperCase());
+                    setError(null);
+                  }}
+                  placeholder="ENTER PIN"
+                  maxLength={8}
+                  className="bg-slate-950/60 border-white/25 text-white text-center font-mono text-2xl font-black tracking-[0.25em] h-12 uppercase placeholder:text-slate-500"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleJoin();
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs uppercase tracking-wider text-indigo-200">
+                  Display Nickname (optional)
+                </Label>
+                <Input
+                  value={nickname}
+                  onChange={(e) => setNickname(e.target.value)}
+                  placeholder="Defaults to your profile name"
+                  className="bg-slate-950/60 border-white/25 text-white placeholder:text-slate-500"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleJoin();
+                  }}
+                />
+              </div>
+
+              {error && (
+                <p className="text-xs text-rose-300 font-medium">{error}</p>
+              )}
+
+              <Button
+                size="lg"
+                disabled={joining || !inviteCode.trim()}
+                onClick={() => handleJoin()}
+                className="w-full font-bold bg-amber-400 hover:bg-amber-300 text-slate-950"
+              >
+                {joining ? (
+                  <>
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Connecting...
+                  </>
+                ) : (
+                  <>
+                    Enter Game <ArrowRight className="w-4 h-4 ml-2" />
+                  </>
+                )}
+              </Button>
+            </div>
           </div>
         </Card>
 
-        {/* Create Quiz Section */}
-        <Card className="p-8 shadow-lg bg-gradient-to-r from-green-50 to-emerald-50 border-2 border-green-200">
-          <h2 className="text-2xl font-bold text-gray-900 mb-4">Create Your Own Quiz</h2>
-          <p className="text-gray-600 mb-6">
-            Build a quiz and invite others to play in real-time. Set questions, points, and watch the live leaderboard.
-          </p>
-          <Button
-            onClick={() => navigate('/live-quiz/create')}
-            className="w-full py-4 text-lg font-bold bg-green-600 hover:bg-green-700 text-white rounded-lg flex items-center justify-center gap-2"
-          >
-            <Plus className="h-5 w-5" />
-            Create New Quiz
-          </Button>
-        </Card>
+        {/* Room Discovery & History Tabs */}
+        <Tabs defaultValue="public" className="space-y-4">
+          <TabsList className="grid w-full grid-cols-3 max-w-md">
+            <TabsTrigger value="public">
+              Open Rooms ({publicRooms.length})
+            </TabsTrigger>
+            <TabsTrigger value="hosted">
+              Hosted ({hostedRooms.length})
+            </TabsTrigger>
+            <TabsTrigger value="joined">
+              Joined ({joinedRooms.length})
+            </TabsTrigger>
+          </TabsList>
 
-        {/* Features */}
-        <div className="mt-12">
-          <h3 className="text-2xl font-bold text-gray-900 mb-6 text-center">How It Works</h3>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {[
-              {
-                icon: '🎯',
-                title: 'Create or Join',
-                desc: 'Create a quiz or join with an invite code',
-              },
-              {
-                icon: '✅',
-                title: 'Get Ready',
-                desc: 'Everyone clicks "ready" to start the quiz',
-              },
-              {
-                icon: '🏆',
-                title: 'Compete',
-                desc: 'Answer questions and watch your rank climb',
-              },
-            ].map((feature, idx) => (
-              <Card key={idx} className="p-6 shadow-lg text-center bg-white">
-                <div className="text-4xl mb-3">{feature.icon}</div>
-                <h4 className="text-lg font-bold text-gray-900 mb-2">{feature.title}</h4>
-                <p className="text-gray-600 text-sm">{feature.desc}</p>
+          <TabsContent value="public" className="space-y-3">
+            {loading ? (
+              <Card className="p-8 text-center text-sm text-muted-foreground">
+                <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" />
+                Loading active rooms...
               </Card>
-            ))}
-          </div>
-        </div>
+            ) : publicRooms.length === 0 ? (
+              <Card className="p-8 text-center space-y-2 text-muted-foreground">
+                <Sparkles className="w-8 h-8 mx-auto opacity-50" />
+                <p className="font-semibold text-foreground">No live public lobbies right now</p>
+                <p className="text-xs">
+                  Create a quiz room to invite classmates, or enter a Game PIN above.
+                </p>
+              </Card>
+            ) : (
+              publicRooms.map((r) => renderRoomCard(r, false))
+            )}
+          </TabsContent>
 
-        {/* Footer */}
-        <div className="mt-12 text-center">
-          <Button
-            onClick={() => navigate('/')}
-            variant="ghost"
-            className="text-gray-600 hover:text-gray-900"
-          >
-            Back to Main Menu
-          </Button>
-        </div>
+          <TabsContent value="hosted" className="space-y-3">
+            {hostedRooms.length === 0 ? (
+              <Card className="p-8 text-center space-y-2 text-muted-foreground">
+                <p className="font-semibold text-foreground">You haven&apos;t hosted any quizzes yet</p>
+                <Button size="sm" onClick={() => navigate("/live-quiz/create")}>
+                  Host Your First Live Quiz
+                </Button>
+              </Card>
+            ) : (
+              hostedRooms.map((r) => renderRoomCard(r, true))
+            )}
+          </TabsContent>
+
+          <TabsContent value="joined" className="space-y-3">
+            {joinedRooms.length === 0 ? (
+              <Card className="p-8 text-center text-sm text-muted-foreground">
+                Quizzes you join will appear here for quick rematch & report access.
+              </Card>
+            ) : (
+              joinedRooms.map((r) => renderRoomCard(r, false))
+            )}
+          </TabsContent>
+        </Tabs>
       </div>
     </div>
   );
